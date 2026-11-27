@@ -1,6 +1,6 @@
 'use strict';
 // Sternenhimmel: Himmelskarte zum Hochhalten, Vorlesen, Suchspiel und Weltall-Wissen.
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 const A = window.Astronomy;
 const RAD = Math.PI / 180, DEG = 180 / Math.PI;
 const $ = (id) => document.getElementById(id);
@@ -861,13 +861,15 @@ function hinweis(t, dauer = 4000) {
 
 // ---------- Seiten ----------
 function zeigeSeite(name) {
-  for (const id of ['wissen', 'schaetze', 'einst', 'lektion']) $(id).hidden = id !== name;
+  for (const id of ['wissen', 'schaetze', 'einst', 'lektion', 'fragen', 'frage']) $(id).hidden = id !== name;
   document.querySelectorAll('.ansicht-himmel').forEach((el) => (el.hidden = name !== 'himmel'));
-  document.querySelectorAll('nav#unten button').forEach((b) => b.classList.toggle('aktiv', b.dataset.seite === (name === 'lektion' ? 'wissen' : name === 'einst' ? '' : name)));
+  document.querySelectorAll('nav#unten button').forEach((b) => b.classList.toggle('aktiv', b.dataset.seite === (name === 'lektion' ? 'wissen' : name === 'frage' ? 'fragen' : name === 'einst' ? '' : name)));
   if (name !== 'himmel') { Karte.zu(); }
   if (name === 'wissen') zeigeWissen();
   if (name === 'schaetze') zeigeSchaetze();
   if (name === 'einst') zeigeEinst();
+  if (name === 'fragen') zeigeFragen();
+  if (name !== 'fragen') Fragen.stopp();
   Sprache.stopp();
 }
 document.querySelectorAll('nav#unten button').forEach((b) => (b.onclick = () => zeigeSeite(b.dataset.seite)));
@@ -934,6 +936,72 @@ $('lektion-vorlesen').onclick = () => Sprache.sag(Lektion.text);
 $('lektion-zu').onclick = () => zeigeSeite('wissen');
 $('lektion-mehr-knopf').onclick = () => { $('lektion-mehr').hidden = false; $('lektion-mehr-knopf').hidden = true; Sprache.sag(Lektion.l.mehr); };
 
+// ---------- Warum-Fragen ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+function zeigeFragen() {
+  const el = $('fragen-liste'); el.innerHTML = '';
+  $('mikro').hidden = !SR; $('mikro-status').textContent = SR ? '' : 'Tippe auf eine Frage, dann lese ich dir die Antwort vor.';
+  for (const f of FRAGEN) {
+    const b = document.createElement('button'); b.className = 'frage-kachel' + ((E.fragenGelesen || {})[f.id] ? ' gelesen' : '');
+    b.innerHTML = `<span class="em">${f.emoji}</span><span>${f.frage}</span>`; b.onclick = () => Fragen.zeige(f); el.appendChild(b);
+  }
+}
+const Fragen = {
+  f: null, rec: null,
+  zeige(f, gehoert) {
+    this.f = f; zeigeSeite('frage');
+    $('frage-emoji').textContent = f.emoji; $('frage-titel').textContent = f.frage; $('frage-text').textContent = f.antwort;
+    zeigeFoto($('frage-foto'), f.foto); $('frage-emoji').hidden = !!f.foto;
+    $('frage-mehr').textContent = f.mehr || ''; $('frage-mehr').hidden = !f.mehr || istKind(); $('frage-mehr-knopf').hidden = !f.mehr || !istKind();
+    $('frage').scrollTop = 0;
+    E.fragenGelesen = E.fragenGelesen || {}; E.fragenGelesen[f.id] = 1; sichern();
+    if (E.auto || gehoert) Sprache.sag(f.frage + ' ' + f.antwort);
+  },
+  // Gesprochene Frage der passenden Antwort zuordnen
+  finde(text) {
+    const t = ' ' + text.toLowerCase().replace(/[?!.,]/g, ' ') + ' ';
+    const woerter = t.split(/\s+/).filter((w) => w.length > 3);
+    let best = null, bp = 0;
+    for (const f of FRAGEN) {
+      let p = 0, treffer = 0;
+      for (const w of f.worte) if (t.includes(w)) { p += 2 + w.length / 3; treffer++; }
+      const fw = f.frage.toLowerCase().replace(/[?!.,]/g, ' ');
+      for (const w of woerter) if (fw.includes(w)) p += 1.5;
+      if (treffer >= 1 && p > bp) { bp = p; best = f; }
+    }
+    return bp >= 5 ? best : null;
+  },
+  hoeren() {
+    if (!SR) return;
+    if (this.rec) { this.rec.stop(); return; }
+    Sprache.stopp();
+    const rec = new SR(); this.rec = rec;
+    rec.lang = 'de-DE'; rec.interimResults = false; rec.maxAlternatives = 3;
+    const knopf = $('mikro'); knopf.classList.add('hoert'); knopf.textContent = '👂 Ich höre zu …';
+    $('mikro-status').textContent = 'Stell jetzt deine Frage!';
+    let ergebnis = null;
+    rec.onresult = (e) => { const alts = [...e.results[0]].map((a) => a.transcript); ergebnis = alts[0];
+      for (const a of alts) { const f = this.finde(a); if (f) { ergebnis = a; break; } } };
+    rec.onerror = (e) => { $('mikro-status').textContent = e.error === 'not-allowed' ? 'Das Mikrofon ist nicht erlaubt. Ein Erwachsener kann es in den Einstellungen freigeben.' : 'Ich habe nichts verstanden. Versuch es noch einmal!'; };
+    rec.onend = () => {
+      this.rec = null; knopf.classList.remove('hoert'); knopf.textContent = '🎤 Frag mich etwas!';
+      if (!ergebnis) return;
+      const f = this.finde(ergebnis);
+      if (f) { this.zeige(f, true); return; }
+      E.offeneFragen = E.offeneFragen || []; E.offeneFragen.push({ text: ergebnis, wann: new Date().toISOString().slice(0, 16).replace('T', ' ') }); sichern();
+      $('mikro-status').textContent = `„${ergebnis}“: Darauf weiß ich noch keine Antwort.`;
+      Sprache.sag('Das ist eine tolle Frage! Darauf weiß ich leider noch keine Antwort. Ich habe sie mir aufgeschrieben. Frag doch mal deine Eltern, und vielleicht lerne ich die Antwort bald.');
+    };
+    try { rec.start(); } catch (e) { this.rec = null; }
+  },
+  stopp() { if (this.rec) { try { this.rec.abort(); } catch (e) { } this.rec = null; } },
+};
+$('mikro').onclick = () => Fragen.hoeren();
+$('frage-zu').onclick = () => zeigeSeite('fragen');
+$('frage-neu').onclick = () => zeigeSeite('fragen');
+$('frage-vorlesen').onclick = () => Fragen.f && Sprache.sag(Fragen.f.frage + ' ' + Fragen.f.antwort);
+$('frage-mehr-knopf').onclick = () => { $('frage-mehr').hidden = false; $('frage-mehr-knopf').hidden = true; Sprache.sag(Fragen.f.mehr); };
+
 function zeigeSchaetze() {
   const g = Object.entries(E.gefunden), w = Object.keys(E.gelernt);
   $('schatz-zahl').textContent = (E.name ? E.name + ', du' : 'Du') + ` hast schon ${g.length + w.length} ${g.length + w.length === 1 ? 'Schatz' : 'Schätze'} gesammelt!`;
@@ -951,6 +1019,8 @@ function zeigeEinst() {
   $('e-ort').textContent = E.lat != null ? `${zahl(E.lat, 2)}° N, ${zahl(E.lon, 2)}° O` : 'unbekannt';
   $('e-nord').textContent = E.nordKorrektur ? `${zahl(E.nordKorrektur, 1)}° korrigiert` : 'automatisch';
   $('e-version').textContent = 'Version ' + VERSION;
+  const offen = E.offeneFragen || []; $('e-offen-zahl').textContent = offen.length;
+  $('e-offen').innerHTML = offen.map((o) => `<li>${o.wann}: ${o.text.replace(/</g, '&lt;')}</li>`).join('') || '<li>keine</li>';
   $('e-bilder').innerHTML = Object.values(BILDER).map((b) => `<li><a href="${b.link}" target="_blank" rel="noopener">${b.text.split('.')[0]}</a>: ${b.quelle}</li>`).join('');
   Sprache.laden();
 }
@@ -962,6 +1032,7 @@ $('e-stimme').onchange = (e) => { E.stimme = e.target.value; sichern(); Sprache.
 $('e-rot').onchange = (e) => { E.rot = e.target.checked; sichern(); $('rotlicht').hidden = !E.rot; };
 $('e-sat').onchange = (e) => { E.satelliten = e.target.checked; sichern(); };
 $('e-linien').onchange = (e) => { E.linien = e.target.checked; sichern(); };
+$('e-offen-leeren').onclick = () => { E.offeneFragen = []; sichern(); zeigeEinst(); };
 $('e-ort-neu').onclick = () => ortBestimmen(true);
 $('e-nord-neu').onclick = () => { E.nordKorrektur = 0; B.nord = null; B.nordProben = 0; sichern(); zeigeEinst(); };
 

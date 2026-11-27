@@ -131,5 +131,17 @@ nav#unten button.aktiv { opacity: 1; background: rgba(122, 168, 255, 0.15); }
 #start [data-modus].gewaehlt { outline: 3px solid var(--gold); }
 #start-los { margin-top: 24px; width: 100%; font-size: 22px; padding: 16px; }
 
+.mikro { display: block; width: 100%; max-width: 520px; margin: 14px auto 6px; font-size: calc(20px * var(--schrift)); padding: 18px; }
+.mikro.hoert { background: linear-gradient(135deg, #ff5c7a, #ff9a5c); animation: pochen 1s ease-in-out infinite; }
+@keyframes pochen { 50% { transform: scale(1.03); } }
+#mikro-status { text-align: center; min-height: 1.4em; }
+.fragen-liste { display: flex; flex-direction: column; gap: 10px; max-width: 720px; margin: 10px auto; }
+.frage-kachel { display: flex; align-items: center; gap: 14px; text-align: left; padding: 14px 16px; border-radius: 20px; background: var(--glas);
+  border: 1px solid var(--rand); font-size: calc(17px * var(--schrift)); font-weight: 600; }
+.frage-kachel .em { font-size: 34px; flex: none; }
+.frage-kachel.gelesen { opacity: 0.75; }
+.frage-emoji { font-size: 90px; text-align: center; margin-top: 2vh; }
+.frage-titel { text-align: center; }
+.frage-text { font-size: calc(19px * var(--schrift)); line-height: 1.55; max-width: 720px; margin: 8px auto 12px; }
 #rotlicht { position: fixed; inset: 0; z-index: 100; pointer-events: none; background: #ff1a00; mix-blend-mode: multiply; }
 #karte .foto img { max-height: 24vh; }

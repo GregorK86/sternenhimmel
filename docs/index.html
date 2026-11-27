@@ -68,6 +68,26 @@
   </div>
 </section>
 
+<!-- Fragen -->
+<section id="fragen" class="seite" hidden>
+  <h1>❓ Warum-Fragen</h1>
+  <button id="mikro" class="gross-knopf haupt mikro" hidden>🎤 Frag mich etwas!</button>
+  <p id="mikro-status" class="unter"></p>
+  <div id="fragen-liste" class="fragen-liste"></div>
+</section>
+
+<!-- Eine Frage -->
+<section id="frage" class="seite" hidden>
+  <div class="lektion-kopf"><button class="rund" id="frage-zu" aria-label="Zurück">✕</button></div>
+  <div id="frage-emoji" class="frage-emoji"></div>
+  <h1 id="frage-titel" class="frage-titel"></h1>
+  <figure id="frage-foto" class="foto" hidden><img alt=""><figcaption></figcaption></figure>
+  <p id="frage-text" class="frage-text"></p>
+  <button id="frage-mehr-knopf" class="mehr-knopf">🤓 Noch mehr wissen</button>
+  <p id="frage-mehr" class="mehr-text" hidden></p>
+  <div class="knopfreihe unten-fest"><button id="frage-vorlesen" class="gross-knopf">🔊 Nochmal hören</button><button id="frage-neu" class="gross-knopf haupt">❓ Andere Frage</button></div>
+</section>
+
 <!-- Schätze -->
 <section id="schaetze" class="seite" hidden>
   <h1>🏆 Meine Schätze</h1>
@@ -92,6 +112,8 @@
   <label class="zeile">Sternbild-Linien <input type="checkbox" id="e-linien"></label>
   <div class="zeile">Standort <span id="e-ort"></span> <button id="e-ort-neu" class="klein-knopf">neu bestimmen</button></div>
   <div class="zeile">Nordrichtung <span id="e-nord"></span> <button id="e-nord-neu" class="klein-knopf">zurücksetzen</button></div>
+  <details class="klein" id="e-offen-box"><summary>Fragen, auf die die App noch keine Antwort wusste (<span id="e-offen-zahl">0</span>)</summary>
+    <ul id="e-offen"></ul><button id="e-offen-leeren" class="klein-knopf">Liste leeren</button></details>
   <p class="klein">Tipp für eine schönere Stimme: Auf dem iPad unter Einstellungen, Bedienungshilfen, Gesprochene Inhalte, Stimmen, Deutsch eine „verbesserte“ Stimme laden, zum Beispiel Anna.</p>
   <details class="klein"><summary>Bildnachweise</summary><ul id="e-bilder"></ul></details>
   <p class="klein">Bilder: NASA-Bildarchiv images.nasa.gov, gemeinfrei, Quellen siehe Bildnachweise. Daten: Sternkatalog und Sternbilder aus d3-celestial (© Olaf Frohn, BSD-Lizenz), Planetenbahnen mit Astronomy Engine (© Don Cross, MIT-Lizenz).</p>
@@ -116,6 +138,7 @@
 <nav id="unten">
   <button data-seite="himmel" class="aktiv">🔭<span>Himmel</span></button>
   <button data-seite="wissen">📖<span>Wissen</span></button>
+  <button data-seite="fragen">❓<span>Fragen</span></button>
   <button data-seite="schaetze">🏆<span>Schätze</span></button>
 </nav>
 <div id="rotlicht" hidden></div>
@@ -126,6 +149,7 @@
 <script src="data/sky.js"></script>
 <script src="js/inhalte.js"></script>
 <script src="js/bilder.js"></script>
+<script src="js/fragen.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
