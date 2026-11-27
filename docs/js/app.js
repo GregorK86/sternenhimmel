@@ -1,6 +1,6 @@
 'use strict';
 // Sternenhimmel: Himmelskarte zum Hochhalten, Vorlesen, Suchspiel und Weltall-Wissen.
-const VERSION = '1.0.0';
+const VERSION = '1.2.0';
 const A = window.Astronomy;
 const RAD = Math.PI / 180, DEG = 180 / Math.PI;
 const $ = (id) => document.getElementById(id);
@@ -213,6 +213,87 @@ function zeigeSensorKnopf() {
   k.textContent = B.sensor ? '✋ Mit dem Finger schieben' : (istKind() ? '📱 Zum Himmel halten' : '📱 Sensor-Modus');
 }
 
+// ---------- Satelliten und ISS ----------
+const ERDRADIUS = 6371;
+const Sat = {
+  liste: [], stand: null, ueberfluege: [], letzteSuche: 0, gemeldet: {},
+  async laden() {
+    try {
+      const t = await (await fetch('data/tle.txt', { cache: 'no-cache' })).text();
+      const z = t.split('\n').map((x) => x.trim()).filter(Boolean);
+      const liste = [];
+      for (let i = 0; i + 2 < z.length + 0; i += 3) {
+        if (!z[i + 1] || !z[i + 1].startsWith('1 ')) continue;
+        const rec = satellite.twoline2satrec(z[i + 1], z[i + 2]);
+        const nr = +z[i + 1].slice(2, 7);
+        liste.push({ rec, nr, tleName: z[i].replace(/^0 /, ''), v: null, alt: -90, hell: false });
+      }
+      this.liste = liste;
+      const iss = liste.find((s) => s.nr === 25544);
+      if (iss) { const r = iss.rec; this.stand = new Date(Date.UTC(2000 + r.epochyr, 0, 1) + (r.epochdays - 1) * 86400000); }
+      this.sucheUeberfluege(); this.rechne(); zeigeHeute();
+    } catch (e) { /* ohne Satelliten weiter */ }
+  },
+  beobachter() { return { latitude: E.lat * RAD, longitude: E.lon * RAD, height: 0.1 }; },
+  sonneEci(d) { const g = A.GeoVector('Sun', d, true); const l = Math.hypot(g.x, g.y, g.z); return [g.x / l, g.y / l, g.z / l]; },
+  lage(rec, d, beob, sonne) {
+    const pv = satellite.propagate(rec, d); if (!pv || !pv.position) return null;
+    const ecf = satellite.eciToEcf(pv.position, satellite.gstime(d));
+    const look = satellite.ecfToLookAngles(beob, ecf);
+    const p = pv.position, r = [p.x, p.y, p.z];
+    const proj_ = dot(r, sonne); const quer = Math.hypot(r[0] - proj_ * sonne[0], r[1] - proj_ * sonne[1], r[2] - proj_ * sonne[2]);
+    const hell = proj_ > 0 || quer > ERDRADIUS;
+    const az = look.azimuth * DEG, alt = look.elevation * DEG;
+    return { v: vonAzAlt(az, alt), az, alt, hell, km: look.rangeSat, hoehe: Math.hypot(...r) - ERDRADIUS };
+  },
+  rechne() {
+    if (!this.liste.length || E.lat == null) return;
+    const d = H.zeit, beob = this.beobachter(), sonne = this.sonneEci(d);
+    for (const s of this.liste) { const l = this.lage(s.rec, d, beob, sonne); if (l) Object.assign(s, l); else s.alt = -90; }
+    // Meldung, sobald die ISS sichtbar über uns fliegt
+    const iss = this.iss();
+    if (iss && iss.alt > 10 && iss.hell && H.sonneAlt < -3 && this.letzteSuche) {
+      const u = this.ueberfluege.find((x) => x.start <= d && x.ende >= d);
+      const k = u ? u.start.getTime() : Math.floor(d / 600000);
+      if (!this.gemeldet[k]) { this.gemeldet[k] = true; hinweis('🛰️ Die ISS fliegt gerade über uns!', 8000);
+        if (E.auto) Sprache.sag(`Schnell, schau nach draußen! Die Raumstation ISS fliegt gerade über uns. Schau nach ${richtungWort(iss.az)}, ${hoeheWort(iss.alt)}.`); zeigeHeute(); }
+    }
+  },
+  iss() { return this.liste.find((s) => s.nr === 25544); },
+  // Sichtbare ISS-Überflüge der nächsten drei Tage
+  sucheUeberfluege() {
+    const iss = this.iss(); if (!iss || E.lat == null) return;
+    const beob = this.beobachter(), start = H.zeit.getTime(), schritt = 20000, liste = [];
+    let akt = null;
+    for (let t = start - 15 * 60000; t < start + 3 * 86400000; t += schritt) {
+      const d = new Date(t); const pv = satellite.propagate(iss.rec, d); if (!pv || !pv.position) continue;
+      const look = satellite.ecfToLookAngles(beob, satellite.eciToEcf(pv.position, satellite.gstime(d)));
+      const el = look.elevation * DEG; let gut = false;
+      if (el > 10) {
+        const l = this.lage(iss.rec, d, beob, this.sonneEci(d));
+        const so = A.Horizon(d, H.obs, ...(() => { const e = A.Equator('Sun', d, H.obs, true, true); return [e.ra, e.dec]; })()).altitude;
+        gut = l.hell && so < -3;
+        if (gut) { if (!akt) akt = { start: d, azStart: l.az, max: 0 }; if (el > akt.max) { akt.max = el; akt.azMax = l.az; akt.zeitMax = d; } akt.ende = d; akt.azEnde = l.az; }
+      }
+      if (!gut && akt) { liste.push(akt); akt = null; if (liste.length >= 6) break; }
+    }
+    if (akt) liste.push(akt);
+    this.ueberfluege = liste.filter((u) => u.ende.getTime() > start); this.letzteSuche = start;
+  },
+  naechster() { return this.ueberfluege.find((u) => u.ende >= H.zeit) || null; },
+};
+function uhrzeit(d) { const h = d.getHours(), m = d.getMinutes(); return m ? `${h} Uhr ${m}` : `${h} Uhr`; }
+function tagWort(d) {
+  const heute = new Date(H.zeit); heute.setHours(0, 0, 0, 0);
+  const t = Math.round((new Date(d).setHours(0, 0, 0, 0) - heute) / 86400000);
+  return t === 0 ? (d.getHours() < 5 ? 'heute Nacht' : 'heute') : t === 1 ? 'morgen' : t === 2 ? 'übermorgen' : d.toLocaleDateString('de-DE', { weekday: 'long' });
+}
+function ueberflugSatz(u) {
+  if (!u) return 'In den nächsten drei Tagen fliegt sie leider nicht sichtbar über uns.';
+  if (u.start <= H.zeit) return 'Gerade jetzt kannst du sie sehen! Sie sieht aus wie ein heller Stern, der ruhig und ohne zu blinken über den Himmel zieht.';
+  return `Das nächste Mal kannst du sie ${tagWort(u.start)} um ${uhrzeit(u.start)} sehen. Sie kommt aus dem ${richtungWort(u.azStart)}, fliegt ${u.max > 50 ? 'hoch über uns hinweg' : u.max > 25 ? 'halb hoch am Himmel' : 'ziemlich tief'} und verschwindet im ${richtungWort(u.azEnde)}.`;
+}
+
 // ---------- Zeichnen ----------
 const cv = $('himmel'), ctx = cv.getContext('2d');
 let mwCv = null, mwCtx = null;
@@ -333,6 +414,25 @@ function zeichne() {
     ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p[0], p[1], r * 3, 0, 7); ctx.fill();
     beschrifte(KOERPER_INFO[k.id].name, p[0], p[1] + r + 16, '#ffe9b0', istKind() ? 15 : 13);
     treffer.push({ x: p[0], y: p[1], art: 'koerper', id: k.id, vorrang: 25 });
+  }
+
+  // Satelliten: nur wenn sie von der Sonne angestrahlt werden und es dunkel ist, die ISS immer
+  if (E.satelliten !== false) for (const st of Sat.liste) {
+    if (st.alt < 0 || !st.v) continue;
+    const istIss = st.nr === 25544, sichtbar = st.hell && s < (istIss ? -3 : -5);
+    if (!istIss && !sichtbar) continue;
+    const p = proj(st.v, 0.05); if (!imBild(p, 20)) continue;
+    if (istIss) {
+      ctx.fillStyle = sichtbar ? '#fff' : 'rgba(255,255,255,0.35)';
+      ctx.beginPath(); ctx.arc(p[0], p[1], sichtbar ? 4.5 * zoomF : 3, 0, 7); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,211,107,0.8)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(p[0], p[1], 11, 0, 7); ctx.stroke();
+      beschrifte(sichtbar ? '🛰️ ISS' : 'ISS (im Erdschatten)', p[0], p[1] - 20, '#ffd36b', istKind() ? 15 : 13);
+      treffer.push({ x: p[0], y: p[1], art: 'sat', nr: st.nr, vorrang: 38 });
+    } else {
+      ctx.fillStyle = 'rgba(235,240,255,0.85)'; ctx.beginPath(); ctx.arc(p[0], p[1], 2.2, 0, 7); ctx.fill();
+      if (!istKind() && st.nr === 48274) beschrifte('Tiangong', p[0], p[1] - 14, '#cfe0ff', 12);
+      treffer.push({ x: p[0], y: p[1], art: 'sat', nr: st.nr, vorrang: 8 });
+    }
   }
 
   // Beschriftungen helle Sterne und Sternbilder
@@ -458,6 +558,7 @@ function nennung(o) {
   if (o.art === 'sternbild') return `das Sternbild ${o.name}`;
   if (o.art === 'stern') return o.id === 11767 ? 'den Polarstern' : `den Stern ${o.name}`;
   if (o.art === 'milchstrasse') return 'die Milchstraße';
+  if (o.art === 'sat') return o.nr === 25544 ? 'die Raumstation ISS' : o.nr === 48274 ? 'die Raumstation Tiangong' : 'den Satelliten';
   return o.name;
 }
 function vZiel(o) {
@@ -466,6 +567,7 @@ function vZiel(o) {
   if (o.art === 'deep') return H.deep.find((d) => d.id === o.id).v;
   if (o.art === 'stern') return [H.sterne[o.idx * 3], H.sterne[o.idx * 3 + 1], H.sterne[o.idx * 3 + 2]];
   if (o.art === 'milchstrasse') return o.v;
+  if (o.art === 'sat') { const st = Sat.liste.find((x) => x.nr === o.nr); return st && st.v ? st.v : [0, 0, -1]; }
   return B.f;
 }
 function zeichneZiel() {
@@ -544,9 +646,14 @@ function objektVon(t) {
   if (t.art === 'koerper') { const i = KOERPER_INFO[t.id]; return { art: 'koerper', id: t.id, name: i.name, emoji: t.id === 'Moon' ? mondEmoji() : i.emoji, schluessel: 'k-' + t.id }; }
   if (t.art === 'deep') { const o = DEEPSKY.find((d) => d.id === t.id); return { art: 'deep', id: o.id, name: o.name, emoji: o.emoji, schluessel: 'd-' + o.id }; }
   if (t.art === 'sternbild') { const c = SKY_CONS[t.id]; return { art: 'sternbild', id: t.id, name: c.de, emoji: '✨', schluessel: 'c-' + t.id }; }
+  if (t.art === 'sat') {
+    const st = Sat.liste.find((x) => x.nr === t.nr);
+    const name = t.nr === 25544 ? 'ISS' : t.nr === 48274 ? 'Tiangong' : istKind() ? 'Satellit' : st.tleName;
+    return { art: 'sat', nr: t.nr, id: 'sat' + t.nr, name, emoji: '🛰️', schluessel: t.nr === 25544 ? 'iss' : t.nr === 48274 ? 'tiangong' : 'satellit' };
+  }
   if (t.art === 'stern') {
     const st = SKY_STARS[t.idx]; const info = STERN_INFO[st[4]];
-    const name = info ? info.name : (st[5] && !istKind() ? st[5] : (st[6] ? `${st[6]} ${SKY_CONS[st[7]] ? SKY_CONS[st[7]].la : ''}`.trim() : 'Ein Stern'));
+    const name = info ? info.name : istKind() ? 'Ein Stern' : (st[5] || (st[6] ? `${st[6]} ${SKY_CONS[st[7]] ? SKY_CONS[st[7]].la : ''}`.trim() : 'Ein Stern'));
     return { art: 'stern', idx: t.idx, id: st[4], name, emoji: '⭐', schluessel: info ? 's-' + st[4] : null };
   }
   return t;
@@ -572,52 +679,98 @@ function farbSatz(bv) {
 const zahl = (x, n = 0) => x.toLocaleString('de-DE', { maximumFractionDigits: n, minimumFractionDigits: n });
 function zeitText(t) { return t ? t.date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : 'nicht heute'; }
 
+// ---------- Bilder ----------
+const BILD_FUER = { Sun: 'sonne2', Moon: 'mond', Mercury: 'merkur', Venus: 'venus', Mars: 'mars', Jupiter: 'jupiter', Saturn: 'saturn',
+  Uranus: 'uranus', Neptune: 'neptun', M42: 'orion', M45: 'plejaden', M31: 'andromeda2', mw: 'milchstrasse', Ori: 'orion', Tau: 'krebsnebel',
+  Sgr: 'milchstrasse', Cyg: 'schwarzesloch', CVn: 'strudel' };
+const LEKTION_FOTOS = {
+  stern: { 0: 'sonne2' }, sonne: { 0: 'sonne2', 1: 'erde' }, tagnacht: { 0: 'erde', 1: 'erdaufgang' }, mond: { 0: 'mond', 2: 'fussspur' },
+  planeten: { 0: 'mars', 1: 'jupiter', 2: 'saturn', 3: 'rover' }, sternleben: { 0: 'saeulen', 1: 'carina', 3: 'krebsnebel' },
+  milchstrasse: { 0: 'milchstrasse', 3: 'sternschnuppe' }, galaxien: { 0: 'andromeda2', 2: 'deepfield2', 3: 'strudel' },
+  urknall: { 3: 'cmb', 4: 'deepfield2' }, erde: { 2: 'erde', 3: 'erdaufgang' }, licht: { 3: 'voyager' },
+  sternschnuppen: { 0: 'sternschnuppe' }, schwarzeloecher: { 0: 'schwarzesloch' }, iss: { 0: 'iss', 2: 'schlafsack' },
+};
+function zeigeFoto(fig, schluessel) {
+  const b = schluessel && BILDER[schluessel];
+  fig.hidden = !b; if (!b) return;
+  fig.querySelector('img').src = b.datei;
+  fig.querySelector('figcaption').innerHTML = `<b>${b.zeichnung ? '🎨 Zeichnung' : '📷 Echtes Foto'}:</b> ${b.text}<br>Bild: ${b.quelle}`;
+  fig.onclick = () => Sprache.sag(b.text);
+}
+// Name zuerst vorlesen, außer der Text nennt ihn schon im ersten Satz
+function mitName(name, text) {
+  const erster = (text.match(/^[^.!?]*[.!?]/) || [text])[0];
+  return erster.includes(name) ? text : `${name}. ${text}`;
+}
+
 // ---------- Infokarte ----------
 const Karte = {
   offen: null,
   zeige(o, ohneSprache = false) {
     this.offen = o;
-    let kind = '', gross = '', unter = '';
+    let kind = '', mehr = '', daten = '', unter = '', bild = null;
     const v = vZiel(o); const [az, alt] = azAltVon(v);
     const wo = alt > 0 ? `Gerade findest du das im ${richtungWort(az)}, ${hoeheWort(alt)}.` : 'Gerade ist das unter dem Horizont, darum kannst du es jetzt nicht sehen.';
     if (o.art === 'koerper') {
-      const i = KOERPER_INFO[o.id]; kind = i.kind; gross = i.gross;
-      if (o.id === 'Moon') { kind = mondPhaseSatz() + ' ' + kind; }
+      const i = KOERPER_INFO[o.id]; kind = i.kind; mehr = i.mehr; bild = BILD_FUER[o.id];
+      if (o.id === 'Moon') kind = mondPhaseSatz() + ' ' + kind;
       const k = H.koerper.find((x) => x.id === o.id);
       unter = o.id === 'Sun' ? 'unser Stern' : o.id === 'Moon' ? 'Begleiter der Erde' : 'Planet';
       const dist = o.id === 'Moon' ? `${zahl(k.dist * 149597870.7)} km` : `${zahl(k.dist, 2)} AE (${zahl(k.dist * 149.6)} Mio. km)`;
       let auf = '', ab = '';
       try { auf = zeitText(A.SearchRiseSet(o.id, H.obs, +1, H.zeit, 1)); ab = zeitText(A.SearchRiseSet(o.id, H.obs, -1, H.zeit, 1)); } catch (e) { }
-      gross += `\nEntfernung jetzt: ${dist}` + (o.id !== 'Sun' ? `, Helligkeit ${zahl(k.mag, 1)} mag` : '') + `\nNächster Aufgang ${auf}, Untergang ${ab}`;
-      if (o.id === 'Moon') gross += `\nBeleuchtet: ${zahl((1 + Math.cos(H.mondWinkel * RAD)) / 2 * 100)} %`;
+      daten = `Entfernung jetzt: ${dist}` + (o.id !== 'Sun' ? `, Helligkeit ${zahl(k.mag, 1)} mag` : '') + `\nNächster Aufgang ${auf}, Untergang ${ab}`;
+      if (o.id === 'Moon') daten += `\nBeleuchtet: ${zahl((1 + Math.cos(H.mondWinkel * RAD)) / 2 * 100)} %`;
     } else if (o.art === 'deep') {
-      const d = DEEPSKY.find((x) => x.id === o.id); kind = d.kind; gross = d.gross; unter = o.id;
+      const d = DEEPSKY.find((x) => x.id === o.id); kind = d.kind; mehr = d.mehr; unter = o.id; bild = BILD_FUER[o.id];
     } else if (o.art === 'sternbild') {
       const c = SKY_CONS[o.id]; const i = STERNBILD_INFO[o.id];
       kind = i ? i.kind : `Das ist das Sternbild ${c.de}. Die Menschen haben sich schon vor tausenden Jahren Bilder zwischen den Sternen ausgedacht, damit sie sich am Himmel zurechtfinden.`;
-      gross = (i && i.gross ? i.gross + '\n' : '') + `Lateinisch: ${c.la}`; unter = 'Sternbild';
+      mehr = i ? i.mehr : ''; daten = `Lateinisch: ${c.la}`; unter = 'Sternbild'; bild = BILD_FUER[o.id];
     } else if (o.art === 'stern') {
       const st = SKY_STARS[o.idx]; const i = STERN_INFO[st[4]]; const c = SKY_CONS[st[7]];
       kind = i ? i.kind : `Das ist ein Stern im Sternbild ${c ? c.de : ''}. ${farbSatz(st[3])} Jeder Stern ist eine Sonne, nur ganz, ganz weit weg.`;
-      unter = `Stern${c ? ' im Sternbild ' + c.de : ''}`;
-      gross = (i ? i.gross + '\n' : '') + `Helligkeit ${zahl(st[2], 2)} mag, Farbindex B−V ${zahl(st[3], 2)}` + (i && i.ly ? `\nEntfernung etwa ${zahl(i.ly)} Lichtjahre, das Licht ist also seit ${zahl(i.ly)} Jahren unterwegs.` : '')
-        + (st[5] ? `\nInternationaler Name: ${st[5]}` : '') + `\nHIP ${st[4]}`;
-      if (i && i.ly && istKind() && !/Licht/.test(i.kind)) kind += ` Sein Licht war ${i.ly < 100 ? zahl(i.ly) + ' Jahre' : i.ly < 1000 ? 'viele hundert Jahre' : 'über tausend Jahre'} unterwegs, bis es in deinem Auge angekommen ist.`;
-    } else if (o.art === 'milchstrasse') { kind = MILCHSTRASSE_INFO.kind; gross = MILCHSTRASSE_INFO.gross; unter = 'unsere Galaxie'; }
-    if (!istKind()) gross += `\nPosition: Azimut ${zahl(az)}°, Höhe ${zahl(alt, 1)}°`;
+      if (i && i.ly && !/Licht/.test(i.kind)) kind += ` Sein Licht war ${i.ly < 100 ? zahl(i.ly) + ' Jahre' : i.ly < 1000 ? 'viele hundert Jahre' : 'über tausend Jahre'} unterwegs, bis es in deinem Auge angekommen ist.`;
+      mehr = i ? i.mehr : '';
+      unter = `Stern${c ? ' im Sternbild ' + c.de : ''}` + (i && i.ly ? `, ${zahl(i.ly)} Lichtjahre entfernt` : '');
+      daten = `Helligkeit ${zahl(st[2], 2)} mag, Farbindex B−V ${zahl(st[3], 2)}` + (st[5] ? `\nInternationaler Name: ${st[5]}` : '') + `\nHIP ${st[4]}`;
+    } else if (o.art === 'sat') {
+      const st = Sat.liste.find((x) => x.nr === o.nr) || {};
+      if (o.nr === 25544) {
+        kind = 'Das ist die Raumstation ISS. Dort oben wohnen gerade Astronautinnen und Astronauten. Sie fliegt so schnell, dass sie in eineinhalb Stunden einmal um die ganze Erde kommt. ' + ueberflugSatz(Sat.naechster());
+        mehr = LEKTIONEN.find((l) => l.id === 'iss').mehr; bild = 'iss'; unter = 'Internationale Raumstation';
+        daten = Sat.ueberfluege.map((u) => `${u.start.toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' })} bis ${u.ende.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}, max. ${zahl(u.max)}°, ${KURZ[Math.round(u.azStart / 45) % 8]} → ${KURZ[Math.round(u.azEnde / 45) % 8]}`).join('\n');
+        daten = (daten ? 'Sichtbare Überflüge:\n' + daten : 'Keine sichtbaren Überflüge in den nächsten 3 Tagen') + '\n';
+      } else if (o.nr === 48274) {
+        kind = 'Das ist Tiangong, die Raumstation von China. Der Name bedeutet Himmelspalast. Auch dort oben wohnen Astronauten, die man in China Taikonauten nennt.';
+        unter = 'Chinesische Raumstation'; bild = 'iss';
+      } else {
+        kind = 'Das ist ein Satellit, eine Maschine, die um die Erde kreist. Er leuchtet nicht selbst. Die Sonne scheint ihn an, obwohl es bei uns schon dunkel ist, weil er so hoch oben ist. Bald fliegt er in den Schatten der Erde und verschwindet einfach.';
+        unter = 'Satellit';
+      }
+      if (st.hoehe) daten += `Höhe ${zahl(st.hoehe)} km, Entfernung ${zahl(st.km)} km${st.hell ? '' : ', im Erdschatten'}\nBahndaten vom ${Sat.stand ? Sat.stand.toLocaleDateString('de-DE') : '?'}`;
+    } else if (o.art === 'milchstrasse') { kind = MILCHSTRASSE_INFO.kind; mehr = MILCHSTRASSE_INFO.mehr; unter = 'unsere Galaxie'; bild = BILD_FUER.mw; }
+    daten += `\nPosition: Azimut ${zahl(az)}°, Höhe ${zahl(alt, 1)}°`;
     $('karte-emoji').textContent = o.emoji || '⭐';
     $('karte-titel').textContent = o.name; $('karte-unter').textContent = unter;
-    $('karte-text').textContent = kind + (wo ? ' ' + wo : '');
-    $('karte-gross').textContent = gross;
+    $('karte-text').textContent = kind + ' ' + wo;
+    zeigeFoto($('karte-bild'), bild);
+    // Noch mehr wissen: Erwachsene sehen es gleich, Kinder per Knopf
+    $('karte-mehr').textContent = mehr;
+    $('karte-mehr').hidden = !mehr || istKind();
+    $('karte-mehr-knopf').hidden = !mehr || !istKind();
+    $('karte-daten').textContent = daten.trim();
     $('karte-suchen').hidden = alt < 0 || o.id === 'Sun' || !o.schluessel;
-    $('karte').hidden = false;
-    this.vorlesetext = kind + (wo ? ' ' + wo : '');
+    $('karte').hidden = false; $('karte').scrollTop = 0;
+    this.vorlesetext = mitName(o.name === 'Ein Stern' ? '' : o.name, kind) + ' ' + wo;
+    this.mehrtext = mehr;
     if (o.schluessel && Spiel.ziel && Spiel.ziel.schluessel === o.schluessel) Spiel.gefunden();
     else if (E.auto && !ohneSprache) Sprache.sag(this.vorlesetext);
     zeichneNeu = true;
   },
   zu() { $('karte').hidden = true; this.offen = null; zeichneNeu = true; },
 };
+$('karte-mehr-knopf').onclick = () => { $('karte-mehr').hidden = false; $('karte-mehr-knopf').hidden = true; Sprache.sag(Karte.mehrtext); };
 $('karte-zu').onclick = () => { Karte.zu(); Sprache.stopp(); };
 $('karte-vorlesen').onclick = () => Sprache.sag(Karte.vorlesetext);
 $('karte-suchen').onclick = () => Karte.offen && Spiel.starte(Karte.offen);
@@ -640,7 +793,13 @@ function heuteListe() {
     const idx = SKY_STARS.findIndex((x) => x[4] === 11767); if (idx >= 0) l.push(objektVon({ art: 'stern', idx }));
     for (const id of ['M45', 'M31']) { const d = H.deep.find((x) => x.id === id); if (azAltVon(d.v)[1] > 20) l.push(objektVon({ art: 'deep', id })); }
   }
-  return l.slice(0, 9);
+  const u = Sat.naechster();
+  if (u && u.start - H.zeit < 24 * 3600000) {
+    const o = objektVon({ art: 'sat', nr: 25544 });
+    o.chip = u.start <= H.zeit ? '🛰️ ISS jetzt!' : `🛰️ ISS ${tagWort(u.start) === 'heute' ? '' : tagWort(u.start) + ' '}${u.start.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}`;
+    l.unshift(o);
+  }
+  return l.slice(0, 10);
 }
 let heuteCache = [];
 function zeigeHeute() {
@@ -649,8 +808,8 @@ function zeigeHeute() {
   const t = document.createElement('span'); t.className = 'chip titel';
   t.textContent = H.sonneAlt > -3 ? (istKind() ? 'Noch hell. Suche:' : 'Tageslicht') : 'Heute zu sehen:'; el.appendChild(t);
   for (const o of heuteCache) {
-    const b = document.createElement('button'); b.className = 'chip'; b.textContent = `${o.emoji} ${o.name}`; b.dataset.s = o.schluessel;
-    b.onclick = () => { if (B.sensor) Spiel.starte(o); else { schauAuf(o); Karte.zeige(o); } };
+    const b = document.createElement('button'); b.className = 'chip'; b.textContent = o.chip || `${o.emoji} ${o.name}`; b.dataset.s = o.schluessel;
+    b.onclick = () => { const unten = azAltVon(vZiel(o))[1] < 0; if (B.sensor && !unten) Spiel.starte(o); else { if (!unten) schauAuf(o); Karte.zeige(o); } };
     el.appendChild(b);
   }
   markiereChips();
@@ -701,20 +860,23 @@ const Lektion = {
   l: null, i: 0, quiz: null,
   starte(l) { this.l = l; this.i = 0; zeigeSeite('lektion'); this.zeige(); },
   zeige() {
-    const l = this.l, n = l.seiten.length, istQuiz = this.i === n;
+    const l = this.l, n = l.seiten.length, istQuiz = this.i === n, letzte = this.i === n - 1;
     $('lektion-punkte').innerHTML = Array.from({ length: n + 1 }, (_, j) => `<i class="${j <= this.i ? 'an' : ''}"></i>`).join('');
     $('lektion-zurueck').style.visibility = this.i > 0 ? 'visible' : 'hidden';
-    $('quiz').hidden = !istQuiz; $('lektion-bild').hidden = istQuiz; $('lektion-text').hidden = istQuiz;
-    $('lektion-gross').hidden = istQuiz || this.i !== n - 1 || !l.gross;
-    $('lektion-weiter').hidden = istQuiz;
+    $('quiz').hidden = !istQuiz; $('lektion-text').hidden = istQuiz; $('lektion-weiter').hidden = istQuiz;
+    $('lektion-mehr-knopf').hidden = istQuiz || !letzte || !l.mehr || !istKind();
+    $('lektion-mehr').hidden = istQuiz || !letzte || !l.mehr || istKind();
+    $('lektion-mehr').textContent = l.mehr || '';
+    $('lektion').scrollTop = 0;
     if (!istQuiz) {
-      const s = l.seiten[this.i];
-      $('lektion-bild').textContent = s.bild; $('lektion-text').textContent = s.text;
-      $('lektion-gross').textContent = 'Für Große: ' + (l.gross || '');
-      $('lektion-weiter').textContent = this.i === n - 1 ? 'Zum Rätsel ▶' : 'Weiter ▶';
-      this.text = s.text;
-      if (E.auto) Sprache.sag(s.text);
-    } else this.zeigeQuiz();
+      const s = l.seiten[this.i]; const foto = (LEKTION_FOTOS[l.id] || {})[this.i];
+      $('lektion-bild').textContent = s.bild; $('lektion-bild').hidden = !!foto;
+      zeigeFoto($('lektion-foto'), foto);
+      $('lektion-text').textContent = s.text;
+      $('lektion-weiter').textContent = letzte ? 'Zum Rätsel ▶' : 'Weiter ▶';
+      this.text = (this.i === 0 ? l.titel + '. ' : '') + s.text;
+      if (E.auto) Sprache.sag(this.text);
+    } else { $('lektion-bild').hidden = true; $('lektion-foto').hidden = true; this.zeigeQuiz(); }
   },
   zeigeQuiz() {
     const q = this.l.quiz;
@@ -743,6 +905,7 @@ $('lektion-weiter').onclick = () => { Lektion.i++; Lektion.zeige(); };
 $('lektion-zurueck').onclick = () => { if (Lektion.i > 0) { Lektion.i--; Lektion.zeige(); } };
 $('lektion-vorlesen').onclick = () => Sprache.sag(Lektion.text);
 $('lektion-zu').onclick = () => zeigeSeite('wissen');
+$('lektion-mehr-knopf').onclick = () => { $('lektion-mehr').hidden = false; $('lektion-mehr-knopf').hidden = true; Sprache.sag(Lektion.l.mehr); };
 
 function zeigeSchaetze() {
   const g = Object.entries(E.gefunden), w = Object.keys(E.gelernt);
@@ -757,18 +920,20 @@ function zeigeSchaetze() {
 
 function zeigeEinst() {
   $('e-modus').value = E.modus || 'kind'; $('e-name').value = E.name; $('e-auto').checked = E.auto; $('e-tempo').value = E.tempo;
-  $('e-rot').checked = E.rot; $('e-linien').checked = E.linien;
+  $('e-rot').checked = E.rot; $('e-sat').checked = E.satelliten !== false; $('e-linien').checked = E.linien;
   $('e-ort').textContent = E.lat != null ? `${zahl(E.lat, 2)}° N, ${zahl(E.lon, 2)}° O` : 'unbekannt';
   $('e-nord').textContent = E.nordKorrektur ? `${zahl(E.nordKorrektur, 1)}° korrigiert` : 'automatisch';
   $('e-version').textContent = 'Version ' + VERSION;
+  $('e-bilder').innerHTML = Object.values(BILDER).map((b) => `<li><a href="${b.link}" target="_blank" rel="noopener">${b.text.split('.')[0]}</a>: ${b.quelle}</li>`).join('');
   Sprache.laden();
 }
-$('e-modus').onchange = (e) => { E.modus = e.target.value; sichern(); wendeModusAn(); };
+$('e-modus').onchange = (e) => { E.modus = e.target.value; E.auto = istKind(); sichern(); wendeModusAn(); zeigeEinst(); };
 $('e-name').oninput = (e) => { E.name = e.target.value.trim(); sichern(); };
 $('e-auto').onchange = (e) => { E.auto = e.target.checked; sichern(); };
 $('e-tempo').onchange = (e) => { E.tempo = +e.target.value; sichern(); Sprache.sag('So schnell spreche ich jetzt.'); };
 $('e-stimme').onchange = (e) => { E.stimme = e.target.value; sichern(); Sprache.sag('Hallo, so klinge ich.'); };
 $('e-rot').onchange = (e) => { E.rot = e.target.checked; sichern(); $('rotlicht').hidden = !E.rot; };
+$('e-sat').onchange = (e) => { E.satelliten = e.target.checked; sichern(); };
 $('e-linien').onchange = (e) => { E.linien = e.target.checked; sichern(); };
 $('e-ort-neu').onclick = () => ortBestimmen(true);
 $('e-nord-neu').onclick = () => { E.nordKorrektur = 0; B.nord = null; B.nordProben = 0; sichern(); zeigeEinst(); };
@@ -794,7 +959,7 @@ function startSeite() {
   document.querySelectorAll('#start [data-modus]').forEach((b) => (b.onclick = () => setz(b.dataset.modus)));
   setz('kind');
   $('start-los').onclick = () => {
-    E.modus = wahl; E.name = wahl === 'kind' ? $('start-name').value.trim() : ''; sichern();
+    E.modus = wahl; E.auto = wahl === 'kind'; E.name = wahl === 'kind' ? $('start-name').value.trim() : ''; sichern();
     $('start').hidden = true; wendeModusAn(); ortBestimmen();
     Sprache.laden();
     Sprache.sag(istKind() ? `Hallo${E.name ? ' ' + E.name : ''}! Willkommen am Sternenhimmel. Tippe auf einen Stern, dann erzähle ich dir, wie er heißt. Oder drücke unten auf den Knopf und halte ${geraet} zum Himmel.` : 'Willkommen. Tippe auf ein Objekt für Details.');
@@ -807,6 +972,7 @@ function schleife(t) {
   if (t - letzteRechnung > 5000) { H.zeit = jetzt(); berechne(); letzteRechnung = t;
     $('zeit-anzeige').textContent = istKind() ? '' : H.zeit.toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) + (E.lat != null ? ` · ${zahl(E.lat, 1)}° N` : ''); }
   if (Math.floor(t / 60000) !== Math.floor((t - dt) / 60000)) zeigeHeute();
+  if (t - (Sat.letzt || 0) > 1000) { Sat.letzt = t; H.zeit = jetzt(); Sat.rechne(); if (Date.now() - Sat.letzteSuche > 600000 && Sat.liste.length) Sat.sucheUeberfluege(); zeichneNeu = true; }
   Spiel.pruefe(dt);
   if (zeichneNeu || B.sensor || Spiel.ziel) { zeichne(); zeichneNeu = false; }
   requestAnimationFrame(schleife);
@@ -820,9 +986,10 @@ function init() {
   // Anfangsblick: Richtung Süden, oder in Kindermodus zum Mond, wenn er da ist
   const mond = H.koerper.find((k) => k.id === 'Moon'); const ma = azAltVon(mond.v);
   if (ma[1] > 5 && H.sonneAlt < 0) { B.az = ma[0]; B.alt = Math.min(60, ma[1] + 5); kameraAusAzAlt(); }
-  if (URL_P.get('modus')) { E.modus = URL_P.get('modus'); wendeModusAn(); }
+  if (URL_P.get('modus')) { E.modus = URL_P.get('modus'); E.auto = istKind(); wendeModusAn(); }
   if (!E.modus) startSeite(); else if (!URL_P.get('lat')) ortBestimmen();
   zeigeHeute();
+  Sat.laden();
   requestAnimationFrame(schleife);
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 }
