@@ -1,6 +1,6 @@
 'use strict';
 // Sternenhimmel: Himmelskarte zum Hochhalten, Vorlesen, Suchspiel und Weltall-Wissen.
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const A = window.Astronomy;
 const RAD = Math.PI / 180, DEG = 180 / Math.PI;
 const $ = (id) => document.getElementById(id);
@@ -666,10 +666,20 @@ function objektVon(t) {
   }
   if (t.art === 'stern') {
     const st = SKY_STARS[t.idx]; const info = STERN_INFO[st[4]];
-    const name = info ? info.name : istKind() ? 'Ein Stern' : (st[5] || (st[6] ? `${st[6]} ${SKY_CONS[st[7]] ? SKY_CONS[st[7]].la : ''}`.trim() : 'Ein Stern'));
-    return { art: 'stern', idx: t.idx, id: st[4], name, emoji: '⭐', schluessel: info ? 's-' + st[4] : null };
+    const name = sternName(st);
+    return { art: 'stern', idx: t.idx, id: st[4], name, emoji: '⭐', schluessel: info || st[5] ? 's-' + st[4] : null };
   }
   return t;
+}
+// Deutsche Schreibweise bekannter Sternnamen
+const DEUTSCH = { Capella: 'Kapella', Procyon: 'Prokyon', Spica: 'Spika', Arcturus: 'Arktur', Vega: 'Wega', Altair: 'Atair', Polaris: 'Polarstern',
+  Castor: 'Kastor', Phecda: 'Phekda', Eltanin: 'Etamin', Betelgeuse: 'Beteigeuze', Alcor: 'Alkor', Alphecca: 'Gemma', Shedar: 'Schedar', Canopus: 'Kanopus' };
+function sternName(st) {
+  const info = STERN_INFO[st[4]]; if (info) return info.name;
+  if (st[5]) return DEUTSCH[st[5]] || st[5];
+  const c = SKY_CONS[st[7]];
+  if (istKind()) return c ? `Stern im Sternbild ${c.de}` : 'Ein Stern';
+  return st[6] ? `${st[6]} ${c ? c.la : ''}`.trim() : 'Ein Stern';
 }
 function mondEmoji() { const p = H.mondPhase; return ['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'][Math.round(p / 45) % 8]; }
 function mondPhaseSatz() {
@@ -742,7 +752,11 @@ const Karte = {
       mehr = i ? i.mehr : ''; daten = `Lateinisch: ${c.la}`; unter = 'Sternbild'; bild = BILD_FUER[o.id];
     } else if (o.art === 'stern') {
       const st = SKY_STARS[o.idx]; const i = STERN_INFO[st[4]]; const c = SKY_CONS[st[7]];
-      kind = i ? i.kind : `Das ist ein Stern im Sternbild ${c ? c.de : ''}. ${farbSatz(st[3])} Jeder Stern ist eine Sonne, nur ganz, ganz weit weg.`;
+      const cd = c ? c.de : '';
+      const hell = st[2] < 1.5 ? ' Er gehört zu den hellsten Sternen am ganzen Himmel.' : st[2] < 2.5 ? ' Er ist einer der helleren Sterne am Himmel.' : '';
+      if (i) kind = i.kind;
+      else if (st[5]) kind = `Das ist ${sternName(st)}, ein Stern im Sternbild ${cd}.${hell} ${farbSatz(st[3])} Jeder Stern ist eine Sonne, nur ganz, ganz weit weg.`;
+      else kind = `Dieser Stern hat keinen eigenen Namen, nur eine Nummer im Sternkatalog. Er gehört zum Sternbild ${cd}.${hell} ${farbSatz(st[3])} Jeder Stern ist eine Sonne, nur ganz, ganz weit weg.`;
       if (i && i.ly && !/Licht/.test(i.kind)) kind += ` Sein Licht war ${i.ly < 100 ? zahl(i.ly) + ' Jahre' : i.ly < 1000 ? 'viele hundert Jahre' : 'über tausend Jahre'} unterwegs, bis es in deinem Auge angekommen ist.`;
       mehr = i ? i.mehr : '';
       unter = `Stern${c ? ' im Sternbild ' + c.de : ''}` + (i && i.ly ? `, ${zahl(i.ly)} Lichtjahre entfernt` : '');
@@ -775,7 +789,7 @@ const Karte = {
     $('karte-daten').textContent = daten.trim();
     $('karte-suchen').hidden = alt < 0 || o.id === 'Sun' || !o.schluessel;
     $('karte').hidden = false; $('karte').scrollTop = 0;
-    this.vorlesetext = mitName(o.name === 'Ein Stern' ? '' : o.name, kind) + ' ' + wo;
+    this.vorlesetext = (o.art === 'stern' && !STERN_INFO[o.id] ? kind : mitName(o.name, kind)) + ' ' + wo;
     this.mehrtext = mehr;
     if (o.schluessel && Spiel.ziel && Spiel.ziel.schluessel === o.schluessel) Spiel.gefunden();
     else if (E.auto && !ohneSprache) Sprache.sag(this.vorlesetext);
