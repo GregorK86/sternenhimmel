@@ -1,6 +1,6 @@
 'use strict';
 // Sternenhimmel: Himmelskarte zum Hochhalten, Vorlesen, Suchspiel und Weltall-Wissen.
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 const A = window.Astronomy;
 const RAD = Math.PI / 180, DEG = 180 / Math.PI;
 const $ = (id) => document.getElementById(id);
@@ -346,7 +346,7 @@ function zeichne() {
 
   // Milchstraße: weich gezeichnet in kleiner Auflösung, dann hochskaliert
   if (s < -10) {
-    const a0 = Math.min(1, (-s - 10) / 8) * 0.03;
+    const a0 = Math.min(1, (-s - 10) / 8) * 0.024;
     const f = 12; if (!mwCv) { mwCv = document.createElement('canvas'); mwCtx = mwCv.getContext('2d'); }
     if (mwCv.width !== Math.ceil(W / f)) { mwCv.width = Math.ceil(W / f); mwCv.height = Math.ceil(Hh / f); }
     mwCtx.clearRect(0, 0, mwCv.width, mwCv.height);

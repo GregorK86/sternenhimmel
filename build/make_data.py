@@ -25,33 +25,39 @@ for f in cons:
 for f in lines:
     C[f['id']]['lines'] = [[[ra(a), round(b, 3)] for a, b in seg] for seg in f['geometry']['coordinates']]
 
-# Milchstraße: Rasterpunkte mit Helligkeitsstufe (Anzahl umschließender Konturen)
-rings = []
-for f in mw:
-    for poly in f['geometry']['coordinates']:
-        rings.append((int(f['id'][2]), poly[0]))
-def inside(lo, la, ring):
-    c = False; n = len(ring)
-    for i in range(n):
-        x1, y1 = ring[i]; x2, y2 = ring[i - 1]
-        if (y1 > la) != (y2 > la):
-            dx = x2 - x1
-            if abs(dx) > 180: continue  # Sprung über ±180 überspringen
-            if lo < x1 + (la - y1) * dx / (y2 - y1): c = not c
-    return c
+# Milchstraße: Modell in galaktischen Koordinaten (Band entlang b = 0, hell zum Zentrum und im Schwan,
+# dunkle Spalte im Schwan). Ergebnis: Rasterpunkte mit Helligkeitsstufe 1 bis 5.
+R = math.pi / 180
+RA_P, DE_P, L_NCP = 192.85948 * R, 27.12825 * R, 122.93192
+def galaktisch(ra, de):
+    ra *= R; de *= R
+    sb = math.sin(de) * math.sin(DE_P) + math.cos(de) * math.cos(DE_P) * math.cos(ra - RA_P)
+    b = math.asin(sb)
+    y = math.cos(de) * math.sin(ra - RA_P)
+    x = math.sin(de) * math.cos(DE_P) - math.cos(de) * math.sin(DE_P) * math.cos(ra - RA_P)
+    l = (L_NCP - math.degrees(math.atan2(y, x))) % 360
+    return l, math.degrees(b)
+def hell(l, b):
+    dl = min(l, 360 - l)                       # Abstand zum Zentrum
+    breite = 6.5 + 5 * math.exp(-(dl / 45) ** 2)
+    i = math.exp(-(b / breite) ** 2)
+    i *= 0.42 + 0.58 * math.exp(-(dl / 70) ** 2) + 0.3 * math.exp(-((l - 78) / 22) ** 2)
+    if 15 < l < 90:                            # Große Spalte (Cygnus Rift)
+        i *= 1 - 0.55 * math.exp(-((b - 2.5) / 2.8) ** 2)
+    return i
 MW = []
 step = 2.0
-la = -89.0
-while la < 90:
-    dlo = step / max(math.cos(math.radians(la)), 0.05)
-    lo = -180.0
-    while lo < 180:
-        lvl = 0
-        for l, r in rings:
-            if inside(lo, la, r): lvl = max(lvl, l)
-        if lvl: MW.append([ra(lo), round(la, 2), lvl])
-        lo += dlo
-    la += step
+de = -89.0
+while de < 90:
+    dra = step / max(math.cos(math.radians(de)), 0.05)
+    ra_ = 0.0
+    while ra_ < 360:
+        l, b = galaktisch(ra_, de)
+        if abs(b) < 30:
+            lvl = round(hell(l, b) * 5)
+            if lvl >= 1: MW.append([round(ra_, 2), round(de, 2), min(5, lvl)])
+        ra_ += dra
+    de += step
 
 with open(OUT, 'w', encoding='utf-8') as o:
     o.write('// Erzeugt von build/make_data.py, Daten: d3-celestial (c) Olaf Frohn, BSD-Lizenz\n')
