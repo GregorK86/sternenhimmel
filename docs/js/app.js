@@ -1,6 +1,6 @@
 'use strict';
 // Sternenhimmel: Himmelskarte zum Hochhalten, Vorlesen, Suchspiel und Weltall-Wissen.
-const VERSION = '1.3.2';
+const VERSION = '1.3.3';
 const A = window.Astronomy;
 const RAD = Math.PI / 180, DEG = 180 / Math.PI;
 const $ = (id) => document.getElementById(id);
@@ -22,11 +22,12 @@ const Sprache = {
   stimmen: [],
   laden() {
     this.stimmen = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('de'));
-    const sel = $('e-stimme');
+    const sel = $('e-stimme'); if (!sel) return;
     sel.innerHTML = '<option value="">automatisch</option>' + this.stimmen.map((v) => `<option value="${v.voiceURI}">${v.name}</option>`).join('');
     sel.value = E.stimme;
   },
   waehlen() {
+    if (!this.stimmen.length) this.laden(); // iOS meldet geladene Stimmen oft nicht von selbst
     if (E.stimme) { const v = this.stimmen.find((s) => s.voiceURI === E.stimme); if (v) return v; }
     const rang = (v) => (/premium|enhanced|verbessert/i.test(v.name + v.voiceURI) ? 0 : 2) + (/anna|petra|helena/i.test(v.name) ? 0 : 1) + (v.lang === 'de-DE' ? 0 : 1);
     return this.stimmen.slice().sort((a, b) => rang(a) - rang(b))[0] || null;

@@ -1,5 +1,5 @@
 // Offline-Zwischenspeicher. Bei jeder Änderung VERSION erhöhen.
-const VERSION = 'sterne-1.3.2';
+const VERSION = 'sterne-1.3.3';
 const DATEIEN = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/inhalte.js', 'js/astronomy.browser.min.js', 'js/bilder.js', 'js/fragen.js', 'js/satellite.min.js', 'data/tle.txt',
   'bilder/andromeda2.jpg', 'bilder/carina.jpg', 'bilder/cmb.jpg', 'bilder/deepfield2.jpg', 'bilder/erdaufgang.jpg', 'bilder/erde.jpg', 'bilder/fussspur.jpg', 'bilder/iss.jpg', 'bilder/jupiter.jpg', 'bilder/krebsnebel.jpg', 'bilder/mars.jpg', 'bilder/merkur.jpg', 'bilder/milchstrasse.jpg', 'bilder/mond.jpg', 'bilder/neptun.jpg', 'bilder/orion.jpg', 'bilder/plejaden.jpg', 'bilder/rover.jpg', 'bilder/saeulen.jpg', 'bilder/saturn.jpg', 'bilder/schlafsack.jpg', 'bilder/schwarzesloch.jpg', 'bilder/sonne2.jpg', 'bilder/sternschnuppe.jpg', 'bilder/strudel.jpg', 'bilder/uranus.jpg', 'bilder/venus.jpg', 'bilder/voyager.jpg',
   'data/sky.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
