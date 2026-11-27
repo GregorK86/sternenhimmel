@@ -1,0 +1,829 @@
+'use strict';
+// Sternenhimmel: Himmelskarte zum Hochhalten, Vorlesen, Suchspiel und Weltall-Wissen.
+const VERSION = '1.0.0';
+const A = window.Astronomy;
+const RAD = Math.PI / 180, DEG = 180 / Math.PI;
+const $ = (id) => document.getElementById(id);
+
+// ---------- Einstellungen und Fortschritt (nur lokal auf dem Gerät) ----------
+const SPEICHER = 'sternenhimmel-v1';
+const E = Object.assign({
+  modus: null, name: '', auto: true, stimme: '', tempo: 0.92, rot: false, linien: true,
+  lat: null, lon: null, nordKorrektur: 0, gefunden: {}, gelernt: {},
+}, JSON.parse(localStorage.getItem(SPEICHER) || '{}'));
+const URL_P = new URLSearchParams(location.search);
+const ZEIT_VERSATZ = URL_P.get('zeit') ? new Date(URL_P.get('zeit')).getTime() - Date.now() : 0;
+const jetzt = () => new Date(Date.now() + ZEIT_VERSATZ);
+const sichern = () => localStorage.setItem(SPEICHER, JSON.stringify(E));
+const istKind = () => E.modus !== 'gross';
+
+// ---------- Vorlesen ----------
+const Sprache = {
+  stimmen: [],
+  laden() {
+    this.stimmen = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('de'));
+    const sel = $('e-stimme');
+    sel.innerHTML = '<option value="">automatisch</option>' + this.stimmen.map((v) => `<option value="${v.voiceURI}">${v.name}</option>`).join('');
+    sel.value = E.stimme;
+  },
+  waehlen() {
+    if (E.stimme) { const v = this.stimmen.find((s) => s.voiceURI === E.stimme); if (v) return v; }
+    const rang = (v) => (/premium|enhanced|verbessert/i.test(v.name + v.voiceURI) ? 0 : 2) + (/anna|petra|helena/i.test(v.name) ? 0 : 1) + (v.lang === 'de-DE' ? 0 : 1);
+    return this.stimmen.slice().sort((a, b) => rang(a) - rang(b))[0] || null;
+  },
+  sag(text, wennFertig) {
+    if (!('speechSynthesis' in window)) return;
+    speechSynthesis.cancel();
+    const saetze = text.match(/[^.!?]+[.!?]*/g) || [text];
+    const stimme = this.waehlen();
+    saetze.forEach((s, i) => {
+      const u = new SpeechSynthesisUtterance(s.trim());
+      u.lang = 'de-DE'; if (stimme) u.voice = stimme;
+      u.rate = E.tempo; u.pitch = istKind() ? 1.08 : 1;
+      if (i === saetze.length - 1 && wennFertig) u.onend = wennFertig;
+      speechSynthesis.speak(u);
+    });
+  },
+  stopp() { if ('speechSynthesis' in window) speechSynthesis.cancel(); },
+};
+if ('speechSynthesis' in window) { speechSynthesis.onvoiceschanged = () => Sprache.laden(); }
+
+// ---------- Kleine Klänge ----------
+let audio = null;
+function klang(art) {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const toene = art === 'hurra' ? [523, 659, 784, 1047] : art === 'richtig' ? [659, 880] : [330, 262];
+    toene.forEach((f, i) => {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      const t = audio.currentTime + i * 0.12;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.18, t + 0.02); g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+      o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.55);
+    });
+  } catch (e) { /* ohne Ton weiter */ }
+}
+
+// iOS gibt Ton erst nach einer Berührung frei
+document.addEventListener('pointerdown', () => {
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); if (audio.state === 'suspended') audio.resume(); } catch (e) { }
+}, { passive: true });
+const geraet = /iPhone|Android.+Mobile/.test(navigator.userAgent) ? 'das Handy' : 'das iPad';
+
+// ---------- Konfetti ----------
+const Konfetti = {
+  teile: [], c: null, ctx: null,
+  los() {
+    this.c = $('konfetti'); this.ctx = this.c.getContext('2d');
+    this.c.width = innerWidth * devicePixelRatio; this.c.height = innerHeight * devicePixelRatio;
+    const farben = ['#ffd36b', '#7aa8ff', '#ff7ac8', '#7affc1', '#ffffff'];
+    for (let i = 0; i < 140; i++) this.teile.push({ x: this.c.width / 2, y: this.c.height / 2, vx: (Math.random() - 0.5) * 30, vy: (Math.random() - 0.9) * 30,
+      s: (4 + Math.random() * 6) * devicePixelRatio, f: farben[i % farben.length], l: 90 + Math.random() * 40, stern: Math.random() < 0.4 });
+    if (this.teile.length === 140) requestAnimationFrame(() => this.schritt());
+  },
+  schritt() {
+    const { ctx, c } = this; ctx.clearRect(0, 0, c.width, c.height);
+    this.teile = this.teile.filter((p) => p.l-- > 0);
+    for (const p of this.teile) {
+      p.x += p.vx; p.y += p.vy; p.vy += 0.9; p.vx *= 0.98;
+      ctx.fillStyle = p.f; ctx.globalAlpha = Math.min(1, p.l / 30);
+      if (p.stern) { ctx.font = `${p.s * 3}px sans-serif`; ctx.fillText('⭐', p.x, p.y); } else ctx.fillRect(p.x, p.y, p.s, p.s * 0.6);
+    }
+    ctx.globalAlpha = 1;
+    if (this.teile.length) requestAnimationFrame(() => this.schritt()); else ctx.clearRect(0, 0, c.width, c.height);
+  },
+};
+
+// ---------- Vektorhelfer ----------
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const vonAzAlt = (az, alt) => [Math.cos(alt * RAD) * Math.sin(az * RAD), Math.cos(alt * RAD) * Math.cos(az * RAD), Math.sin(alt * RAD)];
+const azAltVon = (v) => [((Math.atan2(v[0], v[1]) * DEG) + 360) % 360, Math.asin(Math.max(-1, Math.min(1, v[2]))) * DEG];
+const RICHTUNGEN = ['Norden', 'Nordosten', 'Osten', 'Südosten', 'Süden', 'Südwesten', 'Westen', 'Nordwesten'];
+const KURZ = ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'];
+const richtungWort = (az) => RICHTUNGEN[Math.round(az / 45) % 8];
+function hoeheWort(alt) {
+  if (alt < 0) return 'gerade unter dem Horizont, also nicht zu sehen';
+  if (alt < 15) return 'ganz tief über dem Boden';
+  if (alt < 35) return 'nicht sehr hoch';
+  if (alt < 60) return 'halb hoch am Himmel';
+  return 'hoch oben, fast über deinem Kopf';
+}
+
+// ---------- Himmel berechnen ----------
+const H = {
+  zeit: jetzt(), obs: null, sterne: null, mw: null, linien: {}, mitten: {}, koerper: [], deep: [], sonneAlt: -90, sonne: [0, 0, -1],
+  mondPhase: 0, mondWinkel: 0,
+};
+function setzeOrt(lat, lon) { E.lat = lat; E.lon = lon; sichern(); H.obs = new A.Observer(lat, lon, 100); berechne(); }
+function enu(raDeg, decDeg, lst, sphi, cphi) {
+  const h = (lst - raDeg) * RAD, d = decDeg * RAD, cd = Math.cos(d), sd = Math.sin(d), ch = Math.cos(h);
+  return [-cd * Math.sin(h), cphi * sd - sphi * cd * ch, sphi * sd + cphi * cd * ch];
+}
+function berechne() {
+  if (!H.obs) return;
+  const d = H.zeit;
+  const lst = (A.SiderealTime(d) * 15 + E.lon + 360) % 360;
+  const sphi = Math.sin(E.lat * RAD), cphi = Math.cos(E.lat * RAD);
+  if (!H.sterne) H.sterne = new Float32Array(SKY_STARS.length * 3);
+  SKY_STARS.forEach((s, i) => { const v = enu(s[0], s[1], lst, sphi, cphi); H.sterne.set(v, i * 3); });
+  if (!H.mw) H.mw = new Float32Array(SKY_MW.length * 3);
+  SKY_MW.forEach((p, i) => { const v = enu(p[0], p[1], lst, sphi, cphi); H.mw.set(v, i * 3); });
+  for (const [id, c] of Object.entries(SKY_CONS)) {
+    H.linien[id] = c.lines.map((seg) => seg.map(([ra, de]) => enu(ra, de, lst, sphi, cphi)));
+    H.mitten[id] = enu(c.ra, c.dec, lst, sphi, cphi);
+  }
+  H.deep = DEEPSKY.map((o) => ({ ...o, v: enu(o.ra, o.dec, lst, sphi, cphi) }));
+  H.koerper = ['Sun', 'Moon', 'Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune'].map((b) => {
+    const eq = A.Equator(b, d, H.obs, false, true);
+    const v = enu(eq.ra * 15, eq.dec, lst, sphi, cphi);
+    let mag = -26.7;
+    if (b !== 'Sun') { try { mag = A.Illumination(b, d).mag; } catch (e) { mag = 5; } }
+    return { id: b, v, mag, dist: eq.dist };
+  });
+  const sonne = H.koerper[0];
+  H.sonne = sonne.v; H.sonneAlt = azAltVon(sonne.v)[1];
+  H.mondPhase = A.MoonPhase(d);
+  H.mondWinkel = A.Illumination('Moon', d).phase_angle;
+  zeichneNeu = true;
+}
+
+// ---------- Blickrichtung ----------
+const B = { az: 180, alt: 35, fov: 90, sensor: false, f: vonAzAlt(180, 35), u: null, r: null, nord: null, nordProben: 0 };
+function kameraAusAzAlt() {
+  B.f = vonAzAlt(B.az, B.alt);
+  B.r = [Math.cos(B.az * RAD), -Math.sin(B.az * RAD), 0];
+  B.u = cross(B.r, B.f);
+}
+kameraAusAzAlt();
+
+function drehZ(v, grad) { const c = Math.cos(grad * RAD), s = Math.sin(grad * RAD); return [v[0] * c + v[1] * s, -v[0] * s + v[1] * c, v[2]]; }
+const deklination = () => (E.lat > 45 && E.lat < 56 && E.lon > 4 && E.lon < 17 ? 3.5 : 0);
+const winkelDiff = (a, b) => ((a - b + 540) % 360) - 180;
+
+function beiLage(e) {
+  if (e.alpha == null) return;
+  const a = e.alpha * RAD, b = e.beta * RAD, g = e.gamma * RAD;
+  const cA = Math.cos(a), sA = Math.sin(a), cB = Math.cos(b), sB = Math.sin(b), cG = Math.cos(g), sG = Math.sin(g);
+  // Spalten der Drehmatrix: Geräte-x, Geräte-y, Geräte-z in Erdkoordinaten (Ost, Nord, Oben)
+  const X = [cA * cG - sA * sB * sG, cG * sA + cA * sB * sG, -cB * sG];
+  const Y = [-cB * sA, cA * cB, sB];
+  const Z = [cA * sG + cG * sA * sB, sA * sG - cA * cG * sB, cB * cG];
+  // Bildschirmdrehung berücksichtigen
+  const w = ((screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0) * RAD;
+  const rechts = [X[0] * Math.cos(w) - Y[0] * Math.sin(w), X[1] * Math.cos(w) - Y[1] * Math.sin(w), X[2] * Math.cos(w) - Y[2] * Math.sin(w)];
+  const hoch = [X[0] * Math.sin(w) + Y[0] * Math.cos(w), X[1] * Math.sin(w) + Y[1] * Math.cos(w), X[2] * Math.sin(w) + Y[2] * Math.cos(w)];
+  let f = [-Z[0], -Z[1], -Z[2]];
+  // Nordrichtung: iOS liefert webkitCompassHeading, Android absolute Werte
+  if (typeof e.webkitCompassHeading === 'number' && e.webkitCompassHeading >= 0) {
+    const hz = Math.hypot(f[0], f[1]), hy = Math.hypot(Y[0], Y[1]);
+    const achse = hz > hy ? f : Y;
+    const roh = Math.atan2(achse[0], achse[1]) * DEG;
+    const probe = winkelDiff(e.webkitCompassHeading + deklination(), roh);
+    if (B.nord == null) B.nord = probe;
+    else { const k = B.nordProben < 30 ? 0.2 : 0.03; B.nord += winkelDiff(probe, B.nord) * k; }
+    B.nordProben++;
+  } else if (e.absolute) { B.nord = deklination(); }
+  const off = (B.nord || 0) + E.nordKorrektur;
+  f = drehZ(f, off); let u = drehZ(hoch, off);
+  // Glätten gegen Zittern
+  if (B.sensor && B.u) { f = norm([B.f[0] * 0.75 + f[0] * 0.25, B.f[1] * 0.75 + f[1] * 0.25, B.f[2] * 0.75 + f[2] * 0.25]);
+    u = norm([B.u[0] * 0.75 + u[0] * 0.25, B.u[1] * 0.75 + u[1] * 0.25, B.u[2] * 0.75 + u[2] * 0.25]); }
+  B.f = norm(f); B.r = norm(cross(B.f, u)); B.u = cross(B.r, B.f);
+  zeichneNeu = true;
+}
+
+async function sensorUmschalten() {
+  if (B.sensor) { B.sensor = false; window.removeEventListener('deviceorientation', beiLage); const [az, alt] = azAltVon(B.f); B.az = az; B.alt = Math.max(-10, alt); kameraAusAzAlt(); zeigeSensorKnopf(); return; }
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      const r = await DeviceOrientationEvent.requestPermission();
+      if (r !== 'granted') { hinweis('Ohne Erlaubnis für Bewegung kann ich nicht sehen, wohin du zeigst. Du kannst den Himmel aber mit dem Finger verschieben.', 6000); return; }
+    }
+  } catch (e) { hinweis('Bewegungssensor nicht verfügbar. Verschiebe den Himmel mit dem Finger.', 5000); return; }
+  B.sensor = true; B.nordProben = 0;
+  window.addEventListener('deviceorientation', beiLage);
+  zeigeSensorKnopf();
+  hinweis(istKind() ? `Halte ${geraet} hoch zum Himmel!` : 'Gerät zum Himmel halten. Kompass einmal in Achterform schwenken, falls die Richtung nicht stimmt.', 4000);
+}
+function zeigeSensorKnopf() {
+  const k = $('knopf-zeigen');
+  k.classList.toggle('an', B.sensor);
+  k.textContent = B.sensor ? '✋ Mit dem Finger schieben' : (istKind() ? '📱 Zum Himmel halten' : '📱 Sensor-Modus');
+}
+
+// ---------- Zeichnen ----------
+const cv = $('himmel'), ctx = cv.getContext('2d');
+let mwCv = null, mwCtx = null;
+let W = 0, Hh = 0, dpr = 1, zeichneNeu = true, treffer = [], linienTreffer = [], mwTreffer = [];
+function groesse() { dpr = Math.min(devicePixelRatio || 1, 2); W = innerWidth; Hh = innerHeight; cv.width = W * dpr; cv.height = Hh * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); zeichneNeu = true; }
+addEventListener('resize', groesse);
+
+let skala = 1;
+function proj(v, grenze = -0.2) {
+  const z = dot(v, B.f); if (z < grenze) return null;
+  const k = skala * 2 / (1 + z);
+  return [W / 2 + dot(v, B.r) * k, Hh / 2 - dot(v, B.u) * k, z];
+}
+const imBild = (p, rand = 20) => p && p[0] > -rand && p[0] < W + rand && p[1] > -rand && p[1] < Hh + rand;
+
+function sternFarbe(bv) {
+  if (bv < 0) return [170, 195, 255];
+  if (bv < 0.3) return [215, 225, 255];
+  if (bv < 0.6) return [250, 248, 240];
+  if (bv < 1.0) return [255, 238, 200];
+  if (bv < 1.4) return [255, 210, 160];
+  return [255, 180, 130];
+}
+function mischen(a, b, t) { return a.map((x, i) => Math.round(x + (b[i] - x) * t)); }
+
+function zeichne() {
+  skala = Math.max(W, Hh) / 2 / (2 * Math.tan(B.fov / 4 * RAD));
+  treffer = []; linienTreffer = []; mwTreffer = [];
+  // Hintergrund nach Sonnenstand
+  const s = H.sonneAlt;
+  const nacht = [5, 7, 15], daemm = [22, 34, 78], tag = [70, 130, 200];
+  const farbe = s > 0 ? tag : s > -6 ? mischen(daemm, tag, (s + 6) / 6) : s > -18 ? mischen(nacht, daemm, (s + 18) / 12) : nacht;
+  ctx.fillStyle = `rgb(${farbe})`; ctx.fillRect(0, 0, W, Hh);
+  const dunkel = Math.max(0, Math.min(1, (-s - 4) / 10)); // 0 bei Dämmerung, 1 in der Nacht
+  const grenzMag = s > 0 ? 0.5 : 1.5 + dunkel * 4.1;
+  const zoomF = Math.min(2.2, Math.sqrt(90 / B.fov));
+
+  // Milchstraße: weich gezeichnet in kleiner Auflösung, dann hochskaliert
+  if (s < -10) {
+    const a0 = Math.min(1, (-s - 10) / 8) * 0.03;
+    const f = 12; if (!mwCv) { mwCv = document.createElement('canvas'); mwCtx = mwCv.getContext('2d'); }
+    if (mwCv.width !== Math.ceil(W / f)) { mwCv.width = Math.ceil(W / f); mwCv.height = Math.ceil(Hh / f); }
+    mwCtx.clearRect(0, 0, mwCv.width, mwCv.height);
+    const pix = 2.2 * RAD * skala;
+    for (let i = 0; i < SKY_MW.length; i++) {
+      const v = [H.mw[i * 3], H.mw[i * 3 + 1], H.mw[i * 3 + 2]];
+      if (v[2] < -0.05) continue;
+      const p = proj(v, 0); if (!imBild(p, pix * 2)) continue;
+      const lvl = SKY_MW[i][2]; const gr = pix * (2 / (1 + p[2]));
+      mwCtx.fillStyle = `rgba(185,198,255,${a0 * lvl})`;
+      mwCtx.beginPath(); mwCtx.arc(p[0] / f, p[1] / f, Math.max(1.2, gr * 1.1 / f), 0, 7); mwCtx.fill();
+      if (i % 2 === 0) mwTreffer.push([p[0], p[1], lvl]);
+    }
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(mwCv, 0, 0, W, Hh);
+  }
+
+  // Sternbild-Linien
+  const ziel = Spiel.ziel;
+  if (E.linien && s < -3) {
+    ctx.lineWidth = istKind() ? 1.6 : 1.1;
+    for (const [id, segs] of Object.entries(H.linien)) {
+      const hervor = (ziel && ziel.art === 'sternbild' && ziel.id === id) || (Karte.offen && Karte.offen.art === 'sternbild' && Karte.offen.id === id);
+      ctx.strokeStyle = hervor ? 'rgba(255,211,107,0.9)' : `rgba(120,160,255,${0.32 * dunkel + 0.08})`;
+      ctx.lineWidth = hervor ? 2.5 : (istKind() ? 1.6 : 1.1);
+      ctx.beginPath();
+      for (const seg of segs) {
+        let vorher = null;
+        for (const v of seg) {
+          const p = v[2] > -0.03 ? proj(v, 0.05) : null;
+          if (p && vorher) { ctx.moveTo(vorher[0], vorher[1]); ctx.lineTo(p[0], p[1]); if (imBild(p) || imBild(vorher)) linienTreffer.push([vorher[0], vorher[1], p[0], p[1], id]); }
+          vorher = p;
+        }
+      }
+      ctx.stroke();
+    }
+  }
+
+  // Sterne
+  for (let i = 0; i < SKY_STARS.length; i++) {
+    const st = SKY_STARS[i]; if (st[2] > grenzMag) break; // nach Helligkeit sortiert
+    const v = [H.sterne[i * 3], H.sterne[i * 3 + 1], H.sterne[i * 3 + 2]];
+    if (v[2] < -0.02) continue;
+    const p = proj(v, 0.05); if (!imBild(p, 5)) continue;
+    const r = Math.max(0.55, (5.8 - st[2]) * 0.62) * zoomF;
+    const [cr, cg, cb] = sternFarbe(st[3]);
+    const alpha = Math.min(1, 0.35 + (grenzMag - st[2]) * 0.35);
+    if (r > 2.4) {
+      const g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], r * 2.6);
+      g.addColorStop(0, `rgba(${cr},${cg},${cb},${alpha})`); g.addColorStop(0.35, `rgba(${cr},${cg},${cb},${alpha * 0.55})`); g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p[0], p[1], r * 2.6, 0, 7); ctx.fill();
+    } else {
+      ctx.fillStyle = `rgba(${cr},${cg},${cb},${alpha})`; ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, 7); ctx.fill();
+    }
+    if (st[2] < 4.5) treffer.push({ x: p[0], y: p[1], art: 'stern', idx: i, vorrang: (5 - st[2]) * 3 });
+  }
+
+  // Nebel und Galaxien
+  if (s < -8) for (const o of H.deep) {
+    if (o.v[2] < 0) continue; const p = proj(o.v, 0.05); if (!imBild(p)) continue;
+    ctx.strokeStyle = 'rgba(200,210,255,0.5)'; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.arc(p[0], p[1], 9 * zoomF, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+    beschrifte(o.name, p[0], p[1] + 9 * zoomF + 12, 'rgba(210,215,255,0.7)', 11);
+    treffer.push({ x: p[0], y: p[1], art: 'deep', id: o.id, vorrang: 12 });
+  }
+
+  // Planeten, Mond, Sonne
+  for (const k of H.koerper) {
+    if (k.v[2] < -0.02) continue;
+    const p = proj(k.v, 0.05); if (!imBild(p, 40)) continue;
+    if (k.id === 'Sun') { zeichneSonne(p); treffer.push({ x: p[0], y: p[1], art: 'koerper', id: k.id, vorrang: 30 }); continue; }
+    if (k.id === 'Moon') { zeichneMond(p, k.v); treffer.push({ x: p[0], y: p[1], art: 'koerper', id: k.id, vorrang: 40 }); continue; }
+    if ((k.id === 'Uranus' || k.id === 'Neptune') && istKind()) continue;
+    if (k.mag > grenzMag + 0.5 && k.mag > 6) continue;
+    const farben = { Mercury: '#d8c7b0', Venus: '#fff6dc', Mars: '#ff8a5c', Jupiter: '#ffe2b8', Saturn: '#f4dc9c', Uranus: '#a8f0ff', Neptune: '#8fb0ff' };
+    const r = Math.max(2.5, (3 - k.mag) * 1.3 + 2) * zoomF;
+    const g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], r * 3);
+    g.addColorStop(0, farben[k.id]); g.addColorStop(0.3, farben[k.id] + 'aa'); g.addColorStop(1, farben[k.id] + '00');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p[0], p[1], r * 3, 0, 7); ctx.fill();
+    beschrifte(KOERPER_INFO[k.id].name, p[0], p[1] + r + 16, '#ffe9b0', istKind() ? 15 : 13);
+    treffer.push({ x: p[0], y: p[1], art: 'koerper', id: k.id, vorrang: 25 });
+  }
+
+  // Beschriftungen helle Sterne und Sternbilder
+  if (s < -3) {
+    const grenzeName = istKind() ? 1.3 : 2.2;
+    for (let i = 0; i < SKY_STARS.length && SKY_STARS[i][2] < grenzeName; i++) {
+      const st = SKY_STARS[i]; const info = STERN_INFO[st[4]]; if (!info) continue;
+      const v = [H.sterne[i * 3], H.sterne[i * 3 + 1], H.sterne[i * 3 + 2]]; if (v[2] < 0) continue;
+      const p = proj(v, 0.1); if (imBild(p)) beschrifte(info.name, p[0] + 8, p[1] - 8, 'rgba(230,235,255,0.75)', 12, 'left');
+    }
+    if (E.linien && B.fov < 140) for (const [id, v] of Object.entries(H.mitten)) {
+      const c = SKY_CONS[id]; if (v[2] < 0.05 || (istKind() && !STERNBILD_INFO[id])) continue;
+      if (c.rank > 2 && B.fov > 70) continue;
+      const p = proj(v, 0.2); if (imBild(p, -10)) beschrifte(c.de.toUpperCase(), p[0], p[1], 'rgba(140,170,255,0.55)', istKind() ? 12 : 11, 'center', 1.5);
+    }
+  }
+
+  zeichneBoden();
+  zeichneZiel();
+}
+
+function beschrifte(t, x, y, farbe, gr, ausr = 'center', abstand = 0) {
+  ctx.font = `600 ${gr}px ui-rounded, -apple-system, sans-serif`; ctx.textAlign = ausr; ctx.textBaseline = 'middle';
+  if ('letterSpacing' in ctx) ctx.letterSpacing = abstand + 'px';
+  ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillText(t, x + 1, y + 1);
+  ctx.fillStyle = farbe; ctx.fillText(t, x, y);
+  if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+}
+
+function zeichneSonne(p) {
+  const r = Math.max(14, 0.27 * RAD * skala * 2);
+  const g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], r * 4);
+  g.addColorStop(0, '#fffbe6'); g.addColorStop(0.25, '#ffe27a'); g.addColorStop(1, 'rgba(255,200,80,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p[0], p[1], r * 4, 0, 7); ctx.fill();
+  beschrifte('Sonne, nicht hineinschauen!', p[0], p[1] + r * 2 + 14, '#fff3c4', 14);
+}
+
+function zeichneMond(p, v) {
+  const r = Math.max(istKind() ? 24 : 14, 0.26 * RAD * skala * 2);
+  // Richtung zur Sonne in Bildschirmkoordinaten
+  const d = [H.sonne[0] - v[0], H.sonne[1] - v[1], H.sonne[2] - v[2]];
+  const wink = Math.atan2(-dot(d, B.u), dot(d, B.r));
+  const pa = H.mondWinkel * RAD; const rx = r * Math.cos(pa);
+  ctx.save(); ctx.translate(p[0], p[1]);
+  const g = ctx.createRadialGradient(0, 0, r, 0, 0, r * 3); g.addColorStop(0, 'rgba(220,230,255,0.25)'); g.addColorStop(1, 'rgba(220,230,255,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r * 3, 0, 7); ctx.fill();
+  ctx.rotate(wink);
+  ctx.fillStyle = 'rgba(60,64,80,0.9)'; ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.fill();
+  ctx.fillStyle = '#f2efe4'; ctx.beginPath(); ctx.arc(0, 0, r, -Math.PI / 2, Math.PI / 2, false);
+  if (rx >= 0) ctx.ellipse(0, 0, Math.abs(rx), r, 0, Math.PI / 2, Math.PI * 1.5, false);
+  else ctx.ellipse(0, 0, Math.abs(rx), r, 0, Math.PI / 2, -Math.PI / 2, true);
+  ctx.fill();
+  ctx.restore();
+  beschrifte('Mond', p[0], p[1] + r + 16, '#fff', istKind() ? 15 : 13);
+}
+
+// Horizont: in der stereografischen Projektion ist er ein Kreis (oder eine Gerade)
+function zeichneBoden() {
+  const pkt = [];
+  for (let az = 0; az < 360; az += 3) { const p = proj(vonAzAlt(az, 0), -0.9); if (p) pkt.push(p); }
+  const unten = proj([0, 0, -1], -0.9) || proj(vonAzAlt(azAltVon(B.f)[0], -40), -0.9);
+  ctx.fillStyle = 'rgb(9,14,10)';
+  if (pkt.length < 3) { if (B.f[2] < 0) ctx.fillRect(0, 0, W, Hh); return; }
+  const a = pkt[0], b = pkt[Math.floor(pkt.length / 3)], c = pkt[Math.floor(pkt.length * 2 / 3)];
+  const dd = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+  ctx.beginPath();
+  if (Math.abs(dd) > 1e-3) {
+    const ux = ((a[0] ** 2 + a[1] ** 2) * (b[1] - c[1]) + (b[0] ** 2 + b[1] ** 2) * (c[1] - a[1]) + (c[0] ** 2 + c[1] ** 2) * (a[1] - b[1])) / dd;
+    const uy = ((a[0] ** 2 + a[1] ** 2) * (c[0] - b[0]) + (b[0] ** 2 + b[1] ** 2) * (a[0] - c[0]) + (c[0] ** 2 + c[1] ** 2) * (b[0] - a[0])) / dd;
+    const rr = Math.hypot(a[0] - ux, a[1] - uy);
+    const drin = unten ? Math.hypot(unten[0] - ux, unten[1] - uy) < rr : B.f[2] < 0;
+    if (rr < 1e6) {
+      if (drin) { ctx.arc(ux, uy, rr, 0, Math.PI * 2); ctx.fill(); }
+      else { ctx.rect(0, 0, W, Hh); ctx.moveTo(ux + rr, uy); ctx.arc(ux, uy, rr, 0, Math.PI * 2, true); ctx.fill('evenodd'); }
+      ctx.strokeStyle = 'rgba(120,200,120,0.6)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(ux, uy, rr, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+  // Himmelsrichtungen
+  for (let i = 0; i < 8; i++) {
+    const p = proj(vonAzAlt(i * 45, 0), 0.1);
+    if (imBild(p)) { const gross = i % 2 === 0;
+      beschrifte(istKind() ? (gross ? RICHTUNGEN[i] : KURZ[i]) : KURZ[i], p[0], p[1] + 16, i === 0 ? '#ff9b9b' : '#bfe8bf', gross ? 16 : 12); }
+  }
+}
+
+// ---------- Suchspiel ----------
+const Spiel = {
+  ziel: null, seit: 0,
+  starte(obj) {
+    if (obj.art === 'koerper' && obj.id === 'Sun') { Sprache.sag('Die Sonne suchen wir lieber nicht. Schau niemals direkt in die Sonne!'); return; }
+    this.ziel = obj; this.seit = 0; Karte.zu();
+    const [az, alt] = azAltVon(vZiel(obj));
+    $('fadenkreuz').hidden = false;
+    const n = obj.name;
+    if (alt < 0) { Sprache.sag(`${n} ist gerade unter dem Horizont. Da können wir ${n} leider nicht sehen.`); this.ende(); return; }
+    const satz = `Suche ${nennung(obj)}! Schau nach ${richtungWort(az)}, ${hoeheWort(alt)}. ${B.sensor ? 'Folge dem Pfeil, bis es im Kreis ist.' : 'Schiebe den Himmel, bis es im Kreis ist.'}`;
+    hinweis(`🔎 Suche: ${n}`, 0);
+    Sprache.sag(satz);
+    markiereChips();
+  },
+  pruefe(dt) {
+    if (!this.ziel) return;
+    const v = vZiel(this.ziel);
+    const winkel = Math.acos(Math.max(-1, Math.min(1, dot(v, B.f)))) * DEG;
+    const grenze = this.ziel.art === 'sternbild' ? 16 : 8;
+    if (winkel < grenze) { this.seit += dt; if (this.seit > 700) this.gefunden(); } else this.seit = 0;
+  },
+  gefunden() {
+    const z = this.ziel; this.ende();
+    E.gefunden[z.schluessel] = { name: z.name, emoji: z.emoji, wann: new Date().toISOString().slice(0, 10) }; sichern();
+    klang('hurra'); Konfetti.los();
+    const lob = ['Hurra', 'Super', 'Toll gemacht', 'Juhu', 'Spitze'][Math.floor(Math.random() * 5)];
+    Sprache.sag(`${lob}${E.name ? ', ' + E.name : ''}! Du hast ${nennung(z)} gefunden!`, () => Karte.zeige(z, true));
+    hinweis(`🎉 ${z.name} gefunden!`, 3000);
+  },
+  ende() { this.ziel = null; $('fadenkreuz').hidden = true; $('pfeil').hidden = true; hinweis('', -1); markiereChips(); },
+};
+// Wie man ein Objekt im Satz nennt ("den Mond", "das Sternbild Orion", ...)
+const ARTIKEL = { Moon: 'den', Mercury: 'den', Venus: 'die', Mars: 'den', Jupiter: 'den', Saturn: 'den', Uranus: 'den', Neptune: 'den', Sun: 'die',
+  M45: 'das', M31: 'die', M42: 'den', M44: 'die' };
+function nennung(o) {
+  if (o.art === 'koerper' || o.art === 'deep') return `${ARTIKEL[o.id] || 'das'} ${o.name}`;
+  if (o.art === 'sternbild') return `das Sternbild ${o.name}`;
+  if (o.art === 'stern') return o.id === 11767 ? 'den Polarstern' : `den Stern ${o.name}`;
+  if (o.art === 'milchstrasse') return 'die Milchstraße';
+  return o.name;
+}
+function vZiel(o) {
+  if (o.art === 'koerper') return H.koerper.find((k) => k.id === o.id).v;
+  if (o.art === 'sternbild') return H.mitten[o.id];
+  if (o.art === 'deep') return H.deep.find((d) => d.id === o.id).v;
+  if (o.art === 'stern') return [H.sterne[o.idx * 3], H.sterne[o.idx * 3 + 1], H.sterne[o.idx * 3 + 2]];
+  if (o.art === 'milchstrasse') return o.v;
+  return B.f;
+}
+function zeichneZiel() {
+  const pf = $('pfeil');
+  if (!Spiel.ziel) { pf.hidden = true; return; }
+  const v = vZiel(Spiel.ziel);
+  const p = proj(v, 0.0);
+  if (p && p[0] > 40 && p[0] < W - 40 && p[1] > 80 && p[1] < Hh - 140) {
+    pf.hidden = true;
+    ctx.strokeStyle = '#ffd36b'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(p[0], p[1], 26 + 4 * Math.sin(performance.now() / 200), 0, 7); ctx.stroke();
+    return;
+  }
+  const x = dot(v, B.r), y = dot(v, B.u);
+  const w = Math.atan2(-y, x);
+  const rx = W / 2 - 50, ry = Hh / 2 - 130;
+  const t = Math.min(rx / Math.abs(Math.cos(w) || 1e-6), ry / Math.abs(Math.sin(w) || 1e-6));
+  pf.hidden = false;
+  pf.style.transform = `translate(${W / 2 + Math.cos(w) * t - 30}px, ${Hh / 2 + Math.sin(w) * t - 30}px) rotate(${w}rad)`;
+}
+
+// ---------- Tippen und Schieben ----------
+const zeiger = new Map(); let ziehStart = null, pinchStart = null, bewegt = false;
+cv.addEventListener('pointerdown', (e) => {
+  cv.setPointerCapture(e.pointerId); zeiger.set(e.pointerId, [e.clientX, e.clientY]); bewegt = false;
+  if (zeiger.size === 1) ziehStart = { x: e.clientX, y: e.clientY, az: B.az, alt: B.alt, nord: E.nordKorrektur };
+  if (zeiger.size === 2) { const [a, b] = [...zeiger.values()]; pinchStart = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), fov: B.fov }; }
+});
+cv.addEventListener('pointermove', (e) => {
+  if (!zeiger.has(e.pointerId)) return; zeiger.set(e.pointerId, [e.clientX, e.clientY]);
+  if (zeiger.size === 2 && pinchStart) {
+    const [a, b] = [...zeiger.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    B.fov = Math.max(20, Math.min(150, pinchStart.fov * pinchStart.d / d)); bewegt = true; zeichneNeu = true; return;
+  }
+  if (!ziehStart) return;
+  const dx = e.clientX - ziehStart.x, dy = e.clientY - ziehStart.y;
+  if (Math.hypot(dx, dy) > 8) bewegt = true;
+  if (!bewegt) return;
+  const gradProPx = B.fov / Math.max(W, Hh);
+  if (B.sensor) { if (!istKind()) { E.nordKorrektur = ziehStart.nord + dx * gradProPx; } return; }
+  B.az = (ziehStart.az - dx * gradProPx / Math.max(0.3, Math.cos(B.alt * RAD)) + 360) % 360;
+  B.alt = Math.max(-15, Math.min(90, ziehStart.alt + dy * gradProPx));
+  kameraAusAzAlt(); zeichneNeu = true;
+});
+const loslassen = (e) => {
+  const warEiner = zeiger.size === 1;
+  zeiger.delete(e.pointerId); if (zeiger.size < 2) pinchStart = null;
+  if (warEiner && !bewegt && e.type === 'pointerup') tippen(e.clientX, e.clientY);
+  if (zeiger.size === 0) { ziehStart = null; if (B.sensor && !istKind()) sichern(); }
+};
+cv.addEventListener('pointerup', loslassen); cv.addEventListener('pointercancel', loslassen);
+cv.addEventListener('wheel', (e) => { B.fov = Math.max(20, Math.min(150, B.fov * (1 + e.deltaY * 0.001))); zeichneNeu = true; }, { passive: true });
+
+function tippen(x, y) {
+  let best = null, bd = istKind() ? 46 : 34;
+  for (const t of treffer) { const d = Math.hypot(t.x - x, t.y - y) - t.vorrang * 0.6; if (d < bd) { bd = d; best = t; } }
+  if (best) return Karte.zeige(objektVon(best));
+  let lb = null, ld = 22;
+  for (const [x1, y1, x2, y2, id] of linienTreffer) {
+    const dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy || 1; const t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / l2));
+    const d = Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy)); if (d < ld) { ld = d; lb = id; }
+  }
+  if (lb) return Karte.zeige(objektVon({ art: 'sternbild', id: lb }));
+  let mw = null;
+  for (const [mx, my, l] of mwTreffer) if (l >= 2 && Math.hypot(mx - x, my - y) < 18) { mw = true; break; }
+  if (mw) { return Karte.zeige({ art: 'milchstrasse', name: MILCHSTRASSE_INFO.name, emoji: '🌌', schluessel: 'mw', v: rueckProj(x, y) }); }
+  Karte.zu();
+  if (istKind()) Sprache.sag('Tippe genau auf einen Stern oder auf den Mond.');
+}
+function rueckProj(x, y) {
+  const sx = (x - W / 2) / skala, sy = -(y - Hh / 2) / skala; const q = (sx * sx + sy * sy) / 4;
+  const z = (1 - q) / (1 + q), k = (1 + z) / 2;
+  return norm([B.r[0] * sx * k + B.u[0] * sy * k + B.f[0] * z, B.r[1] * sx * k + B.u[1] * sy * k + B.f[1] * z, B.r[2] * sx * k + B.u[2] * sy * k + B.f[2] * z]);
+}
+
+function objektVon(t) {
+  if (t.art === 'koerper') { const i = KOERPER_INFO[t.id]; return { art: 'koerper', id: t.id, name: i.name, emoji: t.id === 'Moon' ? mondEmoji() : i.emoji, schluessel: 'k-' + t.id }; }
+  if (t.art === 'deep') { const o = DEEPSKY.find((d) => d.id === t.id); return { art: 'deep', id: o.id, name: o.name, emoji: o.emoji, schluessel: 'd-' + o.id }; }
+  if (t.art === 'sternbild') { const c = SKY_CONS[t.id]; return { art: 'sternbild', id: t.id, name: c.de, emoji: '✨', schluessel: 'c-' + t.id }; }
+  if (t.art === 'stern') {
+    const st = SKY_STARS[t.idx]; const info = STERN_INFO[st[4]];
+    const name = info ? info.name : (st[5] && !istKind() ? st[5] : (st[6] ? `${st[6]} ${SKY_CONS[st[7]] ? SKY_CONS[st[7]].la : ''}`.trim() : 'Ein Stern'));
+    return { art: 'stern', idx: t.idx, id: st[4], name, emoji: '⭐', schluessel: info ? 's-' + st[4] : null };
+  }
+  return t;
+}
+function mondEmoji() { const p = H.mondPhase; return ['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'][Math.round(p / 45) % 8]; }
+function mondPhaseSatz() {
+  const p = H.mondPhase;
+  if (p < 10 || p > 350) return 'Gerade ist Neumond. Da sehen wir den Mond fast gar nicht, weil seine helle Seite von uns weg zeigt.';
+  if (p < 80) return 'Gerade ist der Mond eine schmale Sichel, und er wird jeden Abend ein bisschen dicker. Man sagt, er nimmt zu.';
+  if (p < 100) return 'Gerade ist Halbmond, und der Mond wird jeden Abend dicker.';
+  if (p < 170) return 'Der Mond ist schon fast rund und wird bald Vollmond.';
+  if (p < 190) return 'Gerade ist Vollmond! Der Mond ist ganz rund.';
+  if (p < 260) return 'Der Mond war gerade voll und wird jetzt jeden Tag ein bisschen dünner. Man sagt, er nimmt ab.';
+  if (p < 280) return 'Gerade ist Halbmond, und der Mond wird jeden Tag dünner.';
+  return 'Der Mond ist nur noch eine dünne Sichel. Bald ist Neumond.';
+}
+function farbSatz(bv) {
+  if (bv > 1.2) return 'Er leuchtet rötlich. Rötliche Sterne sind etwas kühler als andere.';
+  if (bv > 0.6) return 'Er leuchtet gelblich, so ähnlich wie unsere Sonne.';
+  if (bv < 0) return 'Er leuchtet bläulich. Bläuliche Sterne sind besonders heiß.';
+  return 'Er leuchtet weiß.';
+}
+const zahl = (x, n = 0) => x.toLocaleString('de-DE', { maximumFractionDigits: n, minimumFractionDigits: n });
+function zeitText(t) { return t ? t.date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : 'nicht heute'; }
+
+// ---------- Infokarte ----------
+const Karte = {
+  offen: null,
+  zeige(o, ohneSprache = false) {
+    this.offen = o;
+    let kind = '', gross = '', unter = '';
+    const v = vZiel(o); const [az, alt] = azAltVon(v);
+    const wo = alt > 0 ? `Gerade findest du das im ${richtungWort(az)}, ${hoeheWort(alt)}.` : 'Gerade ist das unter dem Horizont, darum kannst du es jetzt nicht sehen.';
+    if (o.art === 'koerper') {
+      const i = KOERPER_INFO[o.id]; kind = i.kind; gross = i.gross;
+      if (o.id === 'Moon') { kind = mondPhaseSatz() + ' ' + kind; }
+      const k = H.koerper.find((x) => x.id === o.id);
+      unter = o.id === 'Sun' ? 'unser Stern' : o.id === 'Moon' ? 'Begleiter der Erde' : 'Planet';
+      const dist = o.id === 'Moon' ? `${zahl(k.dist * 149597870.7)} km` : `${zahl(k.dist, 2)} AE (${zahl(k.dist * 149.6)} Mio. km)`;
+      let auf = '', ab = '';
+      try { auf = zeitText(A.SearchRiseSet(o.id, H.obs, +1, H.zeit, 1)); ab = zeitText(A.SearchRiseSet(o.id, H.obs, -1, H.zeit, 1)); } catch (e) { }
+      gross += `\nEntfernung jetzt: ${dist}` + (o.id !== 'Sun' ? `, Helligkeit ${zahl(k.mag, 1)} mag` : '') + `\nNächster Aufgang ${auf}, Untergang ${ab}`;
+      if (o.id === 'Moon') gross += `\nBeleuchtet: ${zahl((1 + Math.cos(H.mondWinkel * RAD)) / 2 * 100)} %`;
+    } else if (o.art === 'deep') {
+      const d = DEEPSKY.find((x) => x.id === o.id); kind = d.kind; gross = d.gross; unter = o.id;
+    } else if (o.art === 'sternbild') {
+      const c = SKY_CONS[o.id]; const i = STERNBILD_INFO[o.id];
+      kind = i ? i.kind : `Das ist das Sternbild ${c.de}. Die Menschen haben sich schon vor tausenden Jahren Bilder zwischen den Sternen ausgedacht, damit sie sich am Himmel zurechtfinden.`;
+      gross = (i && i.gross ? i.gross + '\n' : '') + `Lateinisch: ${c.la}`; unter = 'Sternbild';
+    } else if (o.art === 'stern') {
+      const st = SKY_STARS[o.idx]; const i = STERN_INFO[st[4]]; const c = SKY_CONS[st[7]];
+      kind = i ? i.kind : `Das ist ein Stern im Sternbild ${c ? c.de : ''}. ${farbSatz(st[3])} Jeder Stern ist eine Sonne, nur ganz, ganz weit weg.`;
+      unter = `Stern${c ? ' im Sternbild ' + c.de : ''}`;
+      gross = (i ? i.gross + '\n' : '') + `Helligkeit ${zahl(st[2], 2)} mag, Farbindex B−V ${zahl(st[3], 2)}` + (i && i.ly ? `\nEntfernung etwa ${zahl(i.ly)} Lichtjahre, das Licht ist also seit ${zahl(i.ly)} Jahren unterwegs.` : '')
+        + (st[5] ? `\nInternationaler Name: ${st[5]}` : '') + `\nHIP ${st[4]}`;
+      if (i && i.ly && istKind() && !/Licht/.test(i.kind)) kind += ` Sein Licht war ${i.ly < 100 ? zahl(i.ly) + ' Jahre' : i.ly < 1000 ? 'viele hundert Jahre' : 'über tausend Jahre'} unterwegs, bis es in deinem Auge angekommen ist.`;
+    } else if (o.art === 'milchstrasse') { kind = MILCHSTRASSE_INFO.kind; gross = MILCHSTRASSE_INFO.gross; unter = 'unsere Galaxie'; }
+    if (!istKind()) gross += `\nPosition: Azimut ${zahl(az)}°, Höhe ${zahl(alt, 1)}°`;
+    $('karte-emoji').textContent = o.emoji || '⭐';
+    $('karte-titel').textContent = o.name; $('karte-unter').textContent = unter;
+    $('karte-text').textContent = kind + (wo ? ' ' + wo : '');
+    $('karte-gross').textContent = gross;
+    $('karte-suchen').hidden = alt < 0 || o.id === 'Sun' || !o.schluessel;
+    $('karte').hidden = false;
+    this.vorlesetext = kind + (wo ? ' ' + wo : '');
+    if (o.schluessel && Spiel.ziel && Spiel.ziel.schluessel === o.schluessel) Spiel.gefunden();
+    else if (E.auto && !ohneSprache) Sprache.sag(this.vorlesetext);
+    zeichneNeu = true;
+  },
+  zu() { $('karte').hidden = true; this.offen = null; zeichneNeu = true; },
+};
+$('karte-zu').onclick = () => { Karte.zu(); Sprache.stopp(); };
+$('karte-vorlesen').onclick = () => Sprache.sag(Karte.vorlesetext);
+$('karte-suchen').onclick = () => Karte.offen && Spiel.starte(Karte.offen);
+
+// ---------- Heute zu sehen ----------
+const LIEBLINGE = ['UMa', 'Cas', 'Ori', 'Cyg', 'Lyr', 'Leo', 'Tau', 'Gem', 'Boo', 'Peg', 'CMa', 'Aql', 'Sco', 'Per', 'And', 'Aur', 'UMi'];
+function heuteListe() {
+  const l = []; const s = H.sonneAlt;
+  for (const k of H.koerper) {
+    const alt = azAltVon(k.v)[1];
+    if (k.id === 'Sun' || alt < 3) continue;
+    if (k.id === 'Moon') { if (H.mondPhase > 12 && H.mondPhase < 348) l.push(objektVon({ art: 'koerper', id: 'Moon' })); continue; }
+    if (k.mag > 2.5 || s > -3) continue;
+    if (k.id === 'Mercury' && s > -6) continue;
+    l.push(objektVon({ art: 'koerper', id: k.id }));
+  }
+  if (s < -6) {
+    const sb = LIEBLINGE.filter((id) => azAltVon(H.mitten[id])[1] > 18).sort((a, b) => azAltVon(H.mitten[b])[1] - azAltVon(H.mitten[a])[1]);
+    sb.slice(0, 5).forEach((id) => l.push(objektVon({ art: 'sternbild', id })));
+    const idx = SKY_STARS.findIndex((x) => x[4] === 11767); if (idx >= 0) l.push(objektVon({ art: 'stern', idx }));
+    for (const id of ['M45', 'M31']) { const d = H.deep.find((x) => x.id === id); if (azAltVon(d.v)[1] > 20) l.push(objektVon({ art: 'deep', id })); }
+  }
+  return l.slice(0, 9);
+}
+let heuteCache = [];
+function zeigeHeute() {
+  heuteCache = heuteListe();
+  const el = $('heute'); el.innerHTML = '';
+  const t = document.createElement('span'); t.className = 'chip titel';
+  t.textContent = H.sonneAlt > -3 ? (istKind() ? 'Noch hell. Suche:' : 'Tageslicht') : 'Heute zu sehen:'; el.appendChild(t);
+  for (const o of heuteCache) {
+    const b = document.createElement('button'); b.className = 'chip'; b.textContent = `${o.emoji} ${o.name}`; b.dataset.s = o.schluessel;
+    b.onclick = () => { if (B.sensor) Spiel.starte(o); else { schauAuf(o); Karte.zeige(o); } };
+    el.appendChild(b);
+  }
+  markiereChips();
+}
+function markiereChips() { document.querySelectorAll('#heute .chip[data-s]').forEach((c) => c.classList.toggle('aktiv', !!(Spiel.ziel && Spiel.ziel.schluessel === c.dataset.s))); }
+function schauAuf(o) {
+  const [az, alt] = azAltVon(vZiel(o)); const start = { az: B.az, alt: B.alt }; const t0 = performance.now();
+  const d = winkelDiff(az, start.az);
+  const schritt = (t) => { const k = Math.min(1, (t - t0) / 700); const e = k * k * (3 - 2 * k);
+    B.az = (start.az + d * e + 360) % 360; B.alt = start.alt + (Math.max(-5, alt) - start.alt) * e; kameraAusAzAlt(); zeichneNeu = true; if (k < 1) requestAnimationFrame(schritt); };
+  requestAnimationFrame(schritt);
+}
+
+// ---------- Hinweise ----------
+let hinweisTimer = null;
+function hinweis(t, dauer = 4000) {
+  const el = $('hinweis'); clearTimeout(hinweisTimer);
+  if (dauer < 0 || !t) { if (!Spiel.ziel || dauer < 0) el.hidden = true; return; }
+  el.textContent = t; el.hidden = false;
+  if (dauer > 0) hinweisTimer = setTimeout(() => { if (Spiel.ziel) { el.textContent = `🔎 Suche: ${Spiel.ziel.name}`; } else el.hidden = true; }, dauer);
+}
+
+// ---------- Seiten ----------
+function zeigeSeite(name) {
+  for (const id of ['wissen', 'schaetze', 'einst', 'lektion']) $(id).hidden = id !== name;
+  document.querySelectorAll('.ansicht-himmel').forEach((el) => (el.hidden = name !== 'himmel'));
+  document.querySelectorAll('nav#unten button').forEach((b) => b.classList.toggle('aktiv', b.dataset.seite === (name === 'lektion' ? 'wissen' : name === 'einst' ? '' : name)));
+  if (name !== 'himmel') { Karte.zu(); }
+  if (name === 'wissen') zeigeWissen();
+  if (name === 'schaetze') zeigeSchaetze();
+  if (name === 'einst') zeigeEinst();
+  Sprache.stopp();
+}
+document.querySelectorAll('nav#unten button').forEach((b) => (b.onclick = () => zeigeSeite(b.dataset.seite)));
+$('knopf-einst').onclick = () => zeigeSeite('einst');
+$('einst-zu').onclick = () => zeigeSeite('himmel');
+$('knopf-zeigen').onclick = sensorUmschalten;
+
+function zeigeWissen() {
+  const el = $('lektionen'); el.innerHTML = '';
+  for (const l of LEKTIONEN) {
+    const k = document.createElement('button'); k.className = 'kachel';
+    k.innerHTML = `<span class="em">${l.emoji}</span><span class="t">${l.titel}</span>${E.gelernt[l.id] ? '<span class="fertig">⭐</span>' : ''}`;
+    k.onclick = () => Lektion.starte(l); el.appendChild(k);
+  }
+}
+const Lektion = {
+  l: null, i: 0, quiz: null,
+  starte(l) { this.l = l; this.i = 0; zeigeSeite('lektion'); this.zeige(); },
+  zeige() {
+    const l = this.l, n = l.seiten.length, istQuiz = this.i === n;
+    $('lektion-punkte').innerHTML = Array.from({ length: n + 1 }, (_, j) => `<i class="${j <= this.i ? 'an' : ''}"></i>`).join('');
+    $('lektion-zurueck').style.visibility = this.i > 0 ? 'visible' : 'hidden';
+    $('quiz').hidden = !istQuiz; $('lektion-bild').hidden = istQuiz; $('lektion-text').hidden = istQuiz;
+    $('lektion-gross').hidden = istQuiz || this.i !== n - 1 || !l.gross;
+    $('lektion-weiter').hidden = istQuiz;
+    if (!istQuiz) {
+      const s = l.seiten[this.i];
+      $('lektion-bild').textContent = s.bild; $('lektion-text').textContent = s.text;
+      $('lektion-gross').textContent = 'Für Große: ' + (l.gross || '');
+      $('lektion-weiter').textContent = this.i === n - 1 ? 'Zum Rätsel ▶' : 'Weiter ▶';
+      this.text = s.text;
+      if (E.auto) Sprache.sag(s.text);
+    } else this.zeigeQuiz();
+  },
+  zeigeQuiz() {
+    const q = this.l.quiz;
+    const reihe = q.antworten.map((a, j) => ({ a, richtig: j === q.richtig })).sort(() => Math.random() - 0.5);
+    const el = $('quiz'); el.innerHTML = `<div class="start-emoji" style="text-align:center">🤔</div><h2>${q.frage}</h2>`;
+    const buchst = ['Erstens', 'Zweitens', 'Drittens'];
+    reihe.forEach((r, j) => {
+      const b = document.createElement('button'); b.className = 'antwort';
+      b.innerHTML = `<span class="em">${r.a[0]}</span><span>${r.a[1]}</span>`;
+      b.onclick = () => {
+        if (r.richtig) {
+          b.classList.add('richtig'); klang('richtig'); Konfetti.los();
+          const neu = !E.gelernt[this.l.id]; E.gelernt[this.l.id] = new Date().toISOString().slice(0, 10); sichern();
+          Sprache.sag(q.erklaerung + (neu ? ' Dafür bekommst du einen Stern für deine Schatzkiste!' : ''));
+          setTimeout(() => { const w = document.createElement('button'); w.className = 'gross-knopf haupt'; w.style.cssText = 'width:100%;margin-top:14px';
+            w.textContent = 'Zurück zum Wissen ▶'; w.onclick = () => zeigeSeite('wissen'); el.appendChild(w); }, 600);
+        } else { b.classList.add('falsch'); klang('falsch'); Sprache.sag('Hmm, das stimmt nicht ganz. Versuch es noch einmal!'); }
+      };
+      el.appendChild(b);
+    });
+    this.text = q.frage + ' ' + reihe.map((r, j) => `${buchst[j]}: ${r.a[1]}.`).join(' ');
+    if (E.auto) Sprache.sag(this.text);
+  },
+};
+$('lektion-weiter').onclick = () => { Lektion.i++; Lektion.zeige(); };
+$('lektion-zurueck').onclick = () => { if (Lektion.i > 0) { Lektion.i--; Lektion.zeige(); } };
+$('lektion-vorlesen').onclick = () => Sprache.sag(Lektion.text);
+$('lektion-zu').onclick = () => zeigeSeite('wissen');
+
+function zeigeSchaetze() {
+  const g = Object.entries(E.gefunden), w = Object.keys(E.gelernt);
+  $('schatz-zahl').textContent = (E.name ? E.name + ', du' : 'Du') + ` hast schon ${g.length + w.length} ${g.length + w.length === 1 ? 'Schatz' : 'Schätze'} gesammelt!`;
+  const hEl = $('schatz-himmel'); hEl.innerHTML = '';
+  if (!g.length) hEl.innerHTML = '<div class="kachel leer"><span class="em">🔭</span><span class="t">Suche etwas am Himmel!</span></div>';
+  for (const [, v] of g) hEl.insertAdjacentHTML('beforeend', `<div class="kachel"><span class="em">${v.emoji}</span><span class="t">${v.name}</span><span class="d">${new Date(v.wann).toLocaleDateString('de-DE')}</span></div>`);
+  const wEl = $('schatz-wissen'); wEl.innerHTML = '';
+  for (const l of LEKTIONEN) wEl.insertAdjacentHTML('beforeend', `<div class="kachel ${E.gelernt[l.id] ? '' : 'leer'}"><span class="em">${E.gelernt[l.id] ? l.emoji : '❔'}</span><span class="t">${l.titel}</span></div>`);
+  if (E.auto) Sprache.sag($('schatz-zahl').textContent);
+}
+
+function zeigeEinst() {
+  $('e-modus').value = E.modus || 'kind'; $('e-name').value = E.name; $('e-auto').checked = E.auto; $('e-tempo').value = E.tempo;
+  $('e-rot').checked = E.rot; $('e-linien').checked = E.linien;
+  $('e-ort').textContent = E.lat != null ? `${zahl(E.lat, 2)}° N, ${zahl(E.lon, 2)}° O` : 'unbekannt';
+  $('e-nord').textContent = E.nordKorrektur ? `${zahl(E.nordKorrektur, 1)}° korrigiert` : 'automatisch';
+  $('e-version').textContent = 'Version ' + VERSION;
+  Sprache.laden();
+}
+$('e-modus').onchange = (e) => { E.modus = e.target.value; sichern(); wendeModusAn(); };
+$('e-name').oninput = (e) => { E.name = e.target.value.trim(); sichern(); };
+$('e-auto').onchange = (e) => { E.auto = e.target.checked; sichern(); };
+$('e-tempo').onchange = (e) => { E.tempo = +e.target.value; sichern(); Sprache.sag('So schnell spreche ich jetzt.'); };
+$('e-stimme').onchange = (e) => { E.stimme = e.target.value; sichern(); Sprache.sag('Hallo, so klinge ich.'); };
+$('e-rot').onchange = (e) => { E.rot = e.target.checked; sichern(); $('rotlicht').hidden = !E.rot; };
+$('e-linien').onchange = (e) => { E.linien = e.target.checked; sichern(); };
+$('e-ort-neu').onclick = () => ortBestimmen(true);
+$('e-nord-neu').onclick = () => { E.nordKorrektur = 0; B.nord = null; B.nordProben = 0; sichern(); zeigeEinst(); };
+
+function wendeModusAn() {
+  document.body.classList.toggle('kind', istKind()); document.body.classList.toggle('gross', !istKind());
+  zeigeSensorKnopf(); zeigeHeute(); zeichneNeu = true;
+}
+
+// ---------- Standort ----------
+function ortBestimmen(laut) {
+  if (!navigator.geolocation) { if (E.lat == null) setzeOrt(51.0, 10.0); return; }
+  navigator.geolocation.getCurrentPosition(
+    (p) => { setzeOrt(+p.coords.latitude.toFixed(3), +p.coords.longitude.toFixed(3)); zeigeHeute(); if (laut) { zeigeEinst(); hinweis('Standort aktualisiert.', 2500); } },
+    () => { if (E.lat == null) { setzeOrt(51.0, 10.0); zeigeHeute(); } hinweis('Standort nicht freigegeben. Ich nehme die Mitte von Deutschland.', 5000); },
+    { enableHighAccuracy: false, timeout: 15000, maximumAge: 6 * 3600 * 1000 });
+}
+
+// ---------- Start ----------
+function startSeite() {
+  $('start').hidden = false; let wahl = 'kind';
+  const setz = (m) => { wahl = m; document.querySelectorAll('#start [data-modus]').forEach((b) => b.classList.toggle('gewaehlt', b.dataset.modus === m)); $('start-name-zeile').hidden = m !== 'kind'; };
+  document.querySelectorAll('#start [data-modus]').forEach((b) => (b.onclick = () => setz(b.dataset.modus)));
+  setz('kind');
+  $('start-los').onclick = () => {
+    E.modus = wahl; E.name = wahl === 'kind' ? $('start-name').value.trim() : ''; sichern();
+    $('start').hidden = true; wendeModusAn(); ortBestimmen();
+    Sprache.laden();
+    Sprache.sag(istKind() ? `Hallo${E.name ? ' ' + E.name : ''}! Willkommen am Sternenhimmel. Tippe auf einen Stern, dann erzähle ich dir, wie er heißt. Oder drücke unten auf den Knopf und halte ${geraet} zum Himmel.` : 'Willkommen. Tippe auf ein Objekt für Details.');
+  };
+}
+
+let letzt = performance.now(), letzteRechnung = 0;
+function schleife(t) {
+  const dt = t - letzt; letzt = t;
+  if (t - letzteRechnung > 5000) { H.zeit = jetzt(); berechne(); letzteRechnung = t;
+    $('zeit-anzeige').textContent = istKind() ? '' : H.zeit.toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) + (E.lat != null ? ` · ${zahl(E.lat, 1)}° N` : ''); }
+  if (Math.floor(t / 60000) !== Math.floor((t - dt) / 60000)) zeigeHeute();
+  Spiel.pruefe(dt);
+  if (zeichneNeu || B.sensor || Spiel.ziel) { zeichne(); zeichneNeu = false; }
+  requestAnimationFrame(schleife);
+}
+
+function init() {
+  groesse(); $('rotlicht').hidden = !E.rot;
+  if (URL_P.get('lat')) { E.lat = +URL_P.get('lat'); E.lon = +URL_P.get('lon'); }
+  if (E.lat != null) setzeOrt(E.lat, E.lon); else setzeOrt(51.0, 10.0);
+  wendeModusAn();
+  // Anfangsblick: Richtung Süden, oder in Kindermodus zum Mond, wenn er da ist
+  const mond = H.koerper.find((k) => k.id === 'Moon'); const ma = azAltVon(mond.v);
+  if (ma[1] > 5 && H.sonneAlt < 0) { B.az = ma[0]; B.alt = Math.min(60, ma[1] + 5); kameraAusAzAlt(); }
+  if (URL_P.get('modus')) { E.modus = URL_P.get('modus'); wendeModusAn(); }
+  if (!E.modus) startSeite(); else if (!URL_P.get('lat')) ortBestimmen();
+  zeigeHeute();
+  requestAnimationFrame(schleife);
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+}
+init();

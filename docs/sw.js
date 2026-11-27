@@ -1,0 +1,14 @@
+// Offline-Zwischenspeicher. Bei jeder Änderung VERSION erhöhen.
+const VERSION = 'sterne-1.0.0';
+const DATEIEN = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/inhalte.js', 'js/astronomy.browser.min.js',
+  'data/sky.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+self.addEventListener('install', (e) => { e.waitUntil(caches.open(VERSION).then((c) => c.addAll(DATEIEN))); self.skipWaiting(); });
+self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((n) => n !== VERSION).map((n) => caches.delete(n))))); self.clients.claim(); });
+// Erst Netz (damit Updates sofort ankommen). Bei schwachem WLAN im Garten nach 2,5 s aus dem Speicher.
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
+  const netz = fetch(e.request).then((r) => { if (r.ok) { const k = r.clone(); caches.open(VERSION).then((c) => c.put(e.request, k)); } return r; });
+  const gespeichert = caches.match(e.request, { ignoreSearch: true });
+  const zeit = new Promise((ok) => setTimeout(ok, 2500)).then(() => gespeichert);
+  e.respondWith(Promise.race([netz, zeit]).then((r) => r || netz).catch(() => gespeichert));
+});
