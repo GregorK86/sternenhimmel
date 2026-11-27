@@ -228,6 +228,19 @@ const Sat = {
         const nr = +z[i + 1].slice(2, 7);
         liste.push({ rec, nr, tleName: z[i].replace(/^0 /, ''), v: null, alt: -90, hell: false });
       }
+      // ISS-Bahn möglichst frisch: direkt abrufen, sonst die zuletzt gemerkte nehmen
+      let frisch = null;
+      try {
+        const ctl = new AbortController(); setTimeout(() => ctl.abort(), 5000);
+        const r = await fetch('https://api.wheretheiss.at/v1/satellites/25544/tles?format=text', { signal: ctl.signal });
+        if (r.ok) { frisch = (await r.text()).trim().split('\n').map((x) => x.trim()); localStorage.setItem('sterne-iss-tle', JSON.stringify(frisch)); }
+      } catch (e) { }
+      if (!frisch) { try { frisch = JSON.parse(localStorage.getItem('sterne-iss-tle') || 'null'); } catch (e) { } }
+      if (frisch && frisch.length >= 3 && frisch[1].startsWith('1 25544')) {
+        const rec = satellite.twoline2satrec(frisch[1], frisch[2]); const alt = liste.find((x) => x.nr === 25544);
+        if (!alt) liste.push({ rec, nr: 25544, tleName: 'ISS (ZARYA)', v: null, alt: -90, hell: false });
+        else if (rec.jdsatepoch > alt.rec.jdsatepoch) alt.rec = rec;
+      }
       this.liste = liste;
       const iss = liste.find((s) => s.nr === 25544);
       if (iss) { const r = iss.rec; this.stand = new Date(Date.UTC(2000 + r.epochyr, 0, 1) + (r.epochdays - 1) * 86400000); }
