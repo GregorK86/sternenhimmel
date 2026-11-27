@@ -1,6 +1,6 @@
 'use strict';
 // Sternenhimmel: Himmelskarte zum Hochhalten, Vorlesen, Suchspiel und Weltall-Wissen.
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const A = window.Astronomy;
 const RAD = Math.PI / 180, DEG = 180 / Math.PI;
 const $ = (id) => document.getElementById(id);
@@ -982,17 +982,29 @@ const Fragen = {
     let ergebnis = null;
     rec.onresult = (e) => { const alts = [...e.results[0]].map((a) => a.transcript); ergebnis = alts[0];
       for (const a of alts) { const f = this.finde(a); if (f) { ergebnis = a; break; } } };
-    rec.onerror = (e) => { $('mikro-status').textContent = e.error === 'not-allowed' ? 'Das Mikrofon ist nicht erlaubt. Ein Erwachsener kann es in den Einstellungen freigeben.' : 'Ich habe nichts verstanden. Versuch es noch einmal!'; };
+    let fehler = null;
+    rec.onerror = (e) => {
+      fehler = e.error;
+      const t = {
+        'not-allowed': 'Das Mikrofon ist nicht erlaubt. Ein Erwachsener kann es in den iPad-Einstellungen unter Safari, Mikrofon freigeben.',
+        'service-not-allowed': 'Die Spracherkennung ist hier nicht verfügbar. Auf dem iPad muss Siri eingeschaltet sein. Falls es trotzdem nicht geht: die Seite einmal in Safari öffnen statt vom Home-Bildschirm.',
+        'no-speech': 'Ich habe nichts gehört. Drück noch einmal und sprich etwas lauter!',
+        'audio-capture': 'Ich finde kein Mikrofon.',
+        'network': 'Für die Spracherkennung braucht das Gerät Internet.',
+      }[e.error] || 'Ich habe nichts verstanden. Versuch es noch einmal!';
+      $('mikro-status').textContent = t + (istKind() ? '' : ` (Fehler: ${e.error})`);
+      if (e.error !== 'no-speech' && e.error !== 'aborted') Sprache.sag('Das Zuhören klappt gerade nicht. Tippe einfach unten auf eine Frage.');
+    };
     rec.onend = () => {
       this.rec = null; knopf.classList.remove('hoert'); knopf.textContent = '🎤 Frag mich etwas!';
-      if (!ergebnis) return;
+      if (!ergebnis) { if (!fehler) $('mikro-status').textContent = 'Ich habe nichts gehört. Drück noch einmal und sprich deutlich!'; return; }
       const f = this.finde(ergebnis);
       if (f) { this.zeige(f, true); return; }
       E.offeneFragen = E.offeneFragen || []; E.offeneFragen.push({ text: ergebnis, wann: new Date().toISOString().slice(0, 16).replace('T', ' ') }); sichern();
       $('mikro-status').textContent = `„${ergebnis}“: Darauf weiß ich noch keine Antwort.`;
       Sprache.sag('Das ist eine tolle Frage! Darauf weiß ich leider noch keine Antwort. Ich habe sie mir aufgeschrieben. Frag doch mal deine Eltern, und vielleicht lerne ich die Antwort bald.');
     };
-    try { rec.start(); } catch (e) { this.rec = null; }
+    try { rec.start(); } catch (e) { this.rec = null; knopf.classList.remove('hoert'); knopf.textContent = '🎤 Frag mich etwas!'; $('mikro-status').textContent = 'Das Zuhören konnte nicht starten' + (istKind() ? '.' : `: ${e.message}`); }
   },
   stopp() { if (this.rec) { try { this.rec.abort(); } catch (e) { } this.rec = null; } },
 };
@@ -1089,6 +1101,10 @@ function init() {
   zeigeHeute();
   Sat.laden();
   requestAnimationFrame(schleife);
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    const hatteAlten = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then((r) => r.update());
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hatteAlten && !window.__neuGeladen) { window.__neuGeladen = true; location.reload(); } });
+  }
 }
 init();
