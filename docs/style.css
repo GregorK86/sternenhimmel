@@ -134,6 +134,9 @@ nav#unten button.aktiv { opacity: 1; background: rgba(122, 168, 255, 0.15); }
 .mikro { display: block; width: 100%; max-width: 520px; margin: 14px auto 6px; font-size: calc(20px * var(--schrift)); padding: 18px; }
 .mikro.hoert { background: linear-gradient(135deg, #ff5c7a, #ff9a5c); animation: pochen 1s ease-in-out infinite; }
 @keyframes pochen { 50% { transform: scale(1.03); } }
+.frage-form { display: flex; gap: 8px; max-width: 720px; margin: 10px auto 0; }
+.frage-form input { flex: 1; min-width: 0; font: inherit; font-size: calc(18px * var(--schrift)); padding: 14px 16px; border-radius: 18px;
+  background: rgba(255,255,255,0.1); color: var(--text); border: 1px solid var(--rand); -webkit-user-select: text; user-select: text; }
 #mikro-status { text-align: center; min-height: 1.4em; }
 .fragen-liste { display: flex; flex-direction: column; gap: 10px; max-width: 720px; margin: 10px auto; }
 .frage-kachel { display: flex; align-items: center; gap: 14px; text-align: left; padding: 14px 16px; border-radius: 20px; background: var(--glas);

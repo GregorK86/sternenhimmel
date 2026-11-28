@@ -1,6 +1,6 @@
 'use strict';
 // Sternenhimmel: Himmelskarte zum Hochhalten, Vorlesen, Suchspiel und Weltall-Wissen.
-const VERSION = '1.3.6';
+const VERSION = '1.3.7';
 const A = window.Astronomy;
 const RAD = Math.PI / 180, DEG = 180 / Math.PI;
 const $ = (id) => document.getElementById(id);
@@ -951,7 +951,8 @@ $('lektion-mehr-knopf').onclick = () => { $('lektion-mehr').hidden = false; $('l
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 function zeigeFragen() {
   const el = $('fragen-liste'); el.innerHTML = '';
-  $('mikro').hidden = !SR; $('mikro-status').textContent = SR ? '' : 'Tippe auf eine Frage, dann lese ich dir die Antwort vor.';
+  $('mikro').hidden = !SR || E.mikroGeht === false;
+  $('mikro-status').textContent = $('mikro').hidden ? 'Tippe ins Feld und dann auf das 🎤 der Tastatur. Oder tippe unten auf eine Frage.' : '';
   for (const f of FRAGEN) {
     const b = document.createElement('button'); b.className = 'frage-kachel' + ((E.fragenGelesen || {})[f.id] ? ' gelesen' : '');
     b.innerHTML = `<span class="em">${f.emoji}</span><span>${f.frage}</span>`; b.onclick = () => Fragen.zeige(f); el.appendChild(b);
@@ -1004,22 +1005,31 @@ const Fragen = {
         'network': 'Für die Spracherkennung braucht das Gerät Internet.',
       }[e.error] || 'Ich habe nichts verstanden. Versuch es noch einmal!';
       $('mikro-status').textContent = t + (istKind() ? '' : ` (Fehler: ${e.error})`);
-      if (e.error !== 'no-speech' && e.error !== 'aborted') Sprache.sag('Das Zuhören klappt gerade nicht. Tippe einfach unten auf eine Frage.');
+      if (e.error !== 'no-speech' && e.error !== 'aborted') {
+        if (e.error === 'service-not-allowed' || e.error === 'not-allowed' || e.error === 'audio-capture') { E.mikroGeht = false; sichern(); $('mikro').hidden = true; }
+        $('mikro-status').textContent = 'Tippe oben ins Feld und dann auf das Mikrofon unten auf der Tastatur. Dann kannst du deine Frage sprechen.' + (istKind() ? '' : ` (Spracherkennung: ${e.error})`);
+        Sprache.sag('Tippe oben in das Feld und dann auf das Mikrofon auf der Tastatur. Dann kannst du mir deine Frage sagen.');
+      }
     };
     rec.onend = () => {
       this.rec = null; knopf.classList.remove('hoert'); knopf.textContent = '🎤 Frag mich etwas!';
       if (!ergebnis) { if (!fehler) $('mikro-status').textContent = 'Ich habe nichts gehört. Drück noch einmal und sprich deutlich!'; return; }
-      const f = this.finde(ergebnis);
-      if (f) { this.zeige(f, true); return; }
-      E.offeneFragen = E.offeneFragen || []; E.offeneFragen.push({ text: ergebnis, wann: new Date().toISOString().slice(0, 16).replace('T', ' ') }); sichern();
-      $('mikro-status').textContent = `„${ergebnis}“: Darauf weiß ich noch keine Antwort.`;
-      Sprache.sag('Das ist eine tolle Frage! Darauf weiß ich leider noch keine Antwort. Ich habe sie mir aufgeschrieben. Frag doch mal deine Eltern, und vielleicht lerne ich die Antwort bald.');
+      this.beantworte(ergebnis);
     };
     try { rec.start(); } catch (e) { this.rec = null; knopf.classList.remove('hoert'); knopf.textContent = '🎤 Frag mich etwas!'; $('mikro-status').textContent = 'Das Zuhören konnte nicht starten' + (istKind() ? '.' : `: ${e.message}`); }
+  },
+  beantworte(text) {
+    text = text.trim(); if (!text) return;
+    const f = this.finde(text);
+    if (f) { $('frage-eingabe').value = ''; this.zeige(f, true); return; }
+    E.offeneFragen = E.offeneFragen || []; E.offeneFragen.push({ text, wann: new Date().toISOString().slice(0, 16).replace('T', ' ') }); sichern();
+    $('mikro-status').textContent = `„${text}“: Darauf weiß ich noch keine Antwort.`;
+    Sprache.sag('Das ist eine tolle Frage! Darauf weiß ich leider noch keine Antwort. Ich habe sie mir aufgeschrieben. Frag doch mal deine Eltern, und vielleicht lerne ich die Antwort bald.');
   },
   stopp() { if (this.rec) { try { this.rec.abort(); } catch (e) { } this.rec = null; } },
 };
 $('mikro').onclick = () => Fragen.hoeren();
+$('frage-form').onsubmit = (e) => { e.preventDefault(); $('frage-eingabe').blur(); Fragen.beantworte($('frage-eingabe').value); };
 $('frage-zu').onclick = () => zeigeSeite('fragen');
 $('frage-neu').onclick = () => zeigeSeite('fragen');
 $('frage-vorlesen').onclick = () => Fragen.f && Sprache.sag(Fragen.f.frage + ' ' + Fragen.f.antwort);
