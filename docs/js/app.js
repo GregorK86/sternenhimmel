@@ -1,6 +1,6 @@
 'use strict';
 // Sternenhimmel: Himmelskarte zum Hochhalten, Vorlesen, Suchspiel und Weltall-Wissen.
-const VERSION = '1.3.5';
+const VERSION = '1.3.6';
 const A = window.Astronomy;
 const RAD = Math.PI / 180, DEG = 180 / Math.PI;
 const $ = (id) => document.getElementById(id);
@@ -668,7 +668,8 @@ function objektVon(t) {
   if (t.art === 'sternbild') { const c = SKY_CONS[t.id]; return { art: 'sternbild', id: t.id, name: c.de, emoji: '✨', schluessel: 'c-' + t.id }; }
   if (t.art === 'sat') {
     const st = Sat.liste.find((x) => x.nr === t.nr);
-    const name = t.nr === 25544 ? 'ISS' : t.nr === 48274 ? 'Tiangong' : istKind() ? 'Satellit' : st.tleName;
+    const rb = /R\/B/.test(st.tleName);
+    const name = t.nr === 25544 ? 'ISS' : t.nr === 48274 ? 'Tiangong' : istKind() ? (rb ? 'Alte Raketenstufe' : 'Satellit') : st.tleName;
     return { art: 'sat', nr: t.nr, id: 'sat' + t.nr, name, emoji: '🛰️', schluessel: t.nr === 25544 ? 'iss' : t.nr === 48274 ? 'tiangong' : 'satellit' };
   }
   if (t.art === 'stern') {
@@ -778,6 +779,9 @@ const Karte = {
       } else if (o.nr === 48274) {
         kind = 'Das ist Tiangong, die Raumstation von China. Der Name bedeutet Himmelspalast. Auch dort oben wohnen Astronauten, die man in China Taikonauten nennt.';
         unter = 'Chinesische Raumstation'; bild = 'iss';
+      } else if (/R\/B/.test(st.tleName || '')) {
+        kind = 'Das ist eine alte Raketenstufe. Sie hat vor vielen Jahren einen Satelliten ins Weltall gebracht und kreist seitdem leer um die Erde. Sie leuchtet, weil die Sonne sie anscheint, obwohl es bei uns schon dunkel ist. Manche Raketenstufen drehen sich und blinken deshalb langsam.';
+        unter = 'Raketenstufe (Weltraumschrott)';
       } else {
         kind = 'Das ist ein Satellit, eine Maschine, die um die Erde kreist. Er leuchtet nicht selbst. Die Sonne scheint ihn an, obwohl es bei uns schon dunkel ist, weil er so hoch oben ist. Bald fliegt er in den Schatten der Erde und verschwindet einfach.';
         unter = 'Satellit';
