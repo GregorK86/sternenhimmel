@@ -1,6 +1,6 @@
 'use strict';
 // Sternenhimmel: Himmelskarte zum Hochhalten, Vorlesen, Suchspiel und Weltall-Wissen.
-const VERSION = '1.3.7';
+const VERSION = '1.3.8';
 const A = window.Astronomy;
 const RAD = Math.PI / 180, DEG = 180 / Math.PI;
 const $ = (id) => document.getElementById(id);
@@ -177,8 +177,18 @@ function beiLage(e) {
   const X = [cA * cG - sA * sB * sG, cG * sA + cA * sB * sG, -cB * sG];
   const Y = [-cB * sA, cA * cB, sB];
   const Z = [cA * sG + cG * sA * sB, sA * sG - cA * cG * sB, cB * cG];
-  // Bildschirmdrehung berücksichtigen
-  const w = ((screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0) * RAD;
+  // Bildschirmdrehung aus der Schwerkraft ableiten: Die Gerätekante, die nach oben zeigt, ist oben auf dem Bildschirm.
+  // (Die Angabe screen.orientation passte auf manchen iPads nicht zu den Sensordaten.)
+  // Zenit in Gerätekoordinaten = dritte Zeile der Drehmatrix
+  const zx = X[2], zy = Y[2];
+  if (Math.hypot(zx, zy) > 0.35) {
+    const roh = Math.atan2(zx, zy) * DEG; // 0 = Oberkante oben, 90 = rechte Kante oben
+    const kandidat = ((Math.round(roh / 90) * 90) % 360 + 360) % 360;
+    // Nur umschalten, wenn klar gedreht (gegen Flattern an der Grenze)
+    if (B.bildDreh == null || Math.abs(winkelDiff(roh, B.bildDreh)) > 60) B.bildDreh = kandidat;
+  }
+  const w = (B.bildDreh || 0) * RAD;
+  B.diag = { a: e.alpha, b: e.beta, g: e.gamma, k: e.webkitCompassHeading, dreh: B.bildDreh, os: (screen.orientation && screen.orientation.angle) ?? window.orientation };
   const rechts = [X[0] * Math.cos(w) - Y[0] * Math.sin(w), X[1] * Math.cos(w) - Y[1] * Math.sin(w), X[2] * Math.cos(w) - Y[2] * Math.sin(w)];
   const hoch = [X[0] * Math.sin(w) + Y[0] * Math.cos(w), X[1] * Math.sin(w) + Y[1] * Math.cos(w), X[2] * Math.sin(w) + Y[2] * Math.cos(w)];
   let f = [-Z[0], -Z[1], -Z[2]];
@@ -1102,6 +1112,8 @@ function schleife(t) {
   const dt = t - letzt; letzt = t;
   if (t - letzteRechnung > 5000) { H.zeit = jetzt(); berechne(); letzteRechnung = t;
     $('zeit-anzeige').textContent = istKind() ? '' : H.zeit.toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) + (E.lat != null ? ` · ${zahl(E.lat, 1)}° N` : ''); }
+  if (B.sensor && !istKind() && B.diag && t - (B.diagZeit || 0) > 500) { B.diagZeit = t; const d = B.diag, [az, alt] = azAltVon(B.f);
+    $('zeit-anzeige').textContent = `Blick ${KURZ[Math.round(az / 45) % 8]} ${zahl(az)}° Höhe ${zahl(alt)}° · α${zahl(d.a)} β${zahl(d.b)} γ${zahl(d.g)} Kompass ${d.k == null ? '–' : zahl(d.k)} Dreh ${d.dreh} (iOS ${d.os})`; }
   if (Math.floor(t / 60000) !== Math.floor((t - dt) / 60000)) zeigeHeute();
   if (t - (Sat.letzt || 0) > 1000) { Sat.letzt = t; H.zeit = jetzt(); Sat.rechne(); if (Date.now() - Sat.letzteSuche > 600000 && Sat.liste.length) Sat.sucheUeberfluege(); zeichneNeu = true; }
   Spiel.pruefe(dt);
