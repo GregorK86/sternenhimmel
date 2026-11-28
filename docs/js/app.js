@@ -1,6 +1,6 @@
 'use strict';
 // Sternenhimmel: Himmelskarte zum Hochhalten, Vorlesen, Suchspiel und Weltall-Wissen.
-const VERSION = '1.3.4';
+const VERSION = '1.3.5';
 const A = window.Astronomy;
 const RAD = Math.PI / 180, DEG = 180 / Math.PI;
 const $ = (id) => document.getElementById(id);
@@ -23,7 +23,7 @@ const Sprache = {
   laden() {
     this.stimmen = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('de'));
     const sel = $('e-stimme'); if (!sel) return;
-    sel.innerHTML = '<option value="">automatisch</option>' + this.stimmen.map((v) => `<option value="${v.voiceURI}">${v.name}</option>`).join('');
+    sel.innerHTML = (this.stimmen.length ? '<option value="">automatisch</option>' : '<option value="">Stimme aus den iPad-Einstellungen</option>') + this.stimmen.map((v) => `<option value="${v.voiceURI}">${v.name}</option>`).join('');
     sel.value = E.stimme;
   },
   waehlen() {
@@ -47,7 +47,13 @@ const Sprache = {
   },
   stopp() { if ('speechSynthesis' in window) speechSynthesis.cancel(); },
 };
-if ('speechSynthesis' in window) { speechSynthesis.onvoiceschanged = () => Sprache.laden(); }
+if ('speechSynthesis' in window) {
+  speechSynthesis.onvoiceschanged = () => Sprache.laden();
+  // iOS liefert die Liste oft erst nach einer Weile und meldet sich nicht: einige Sekunden nachfragen
+  let versuche = 0;
+  const nachfragen = () => { Sprache.laden(); if (!Sprache.stimmen.length && ++versuche < 40) setTimeout(nachfragen, 250); };
+  nachfragen();
+}
 
 // ---------- Kleine Klänge ----------
 let audio = null;
