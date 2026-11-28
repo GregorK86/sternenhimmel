@@ -1,0 +1,39 @@
+# Holt täglich die Bahndaten der hellen Satelliten (inklusive ISS) von CelesTrak
+name: Bahndaten aktualisieren
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  holen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bahndaten laden
+        run: |
+          set -e
+          curl -sfL --retry 3 "https://celestrak.org/NORAD/elements/gp.php?GROUP=visual&FORMAT=tle" -o /tmp/visual.tle
+          curl -sfL --retry 3 "https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=tle" -o /tmp/stations.tle
+          # ISS und Tiangong sicher dabei, Rest aus der Liste der hellen Satelliten
+          python3 - <<'PY'
+          def lies(p):
+              z = [l.rstrip() for l in open(p) if l.strip()]
+              return {z[i + 1][2:7]: z[i:i + 3] for i in range(0, len(z) - 2, 3) if z[i + 1].startswith('1 ')}
+          alle = lies('/tmp/visual.tle')
+          st = lies('/tmp/stations.tle')
+          for nr in ('25544', '48274'):
+              if nr in st: alle[nr] = st[nr]
+          if len(alle) < 20 or '25544' not in alle: raise SystemExit('zu wenige Daten')
+          with open('docs/data/tle.txt', 'w') as o:
+              for z in alle.values(): o.write('\n'.join(x.strip() for x in z) + '\n')
+          print(len(alle), 'Satelliten')
+          PY
+      - name: Speichern
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data/tle.txt
+          git diff --cached --quiet || git commit -m "Bahndaten $(date -u +%F)"
+          git push
